@@ -122,23 +122,36 @@ def test_completed_noop_does_not_suppress_current(tmp_path, monkeypatch):
             acquisition_started_at=START+timedelta(days=day))
         assert report["completed"]["action"]=="noop"
         assert report["current"]["action"]=="published_current"
-    assert [name for name,_ in calls]==["completed","current","completed","current"]
+    assert [name for name,_ in calls]==["current","completed","current","completed"]
     assert len({path for _,path in calls})==1
 
 
-def test_provisional_branch_no_completed_no_canonical_publish(tmp_path,monkeypatch):
-    monkeypatch.setattr(daily,"_catalog_for_current",lambda repo,job,catalog,*args:(catalog,True))
-    def no_completed(**kwargs):
-        pytest.fail("provisional cannot publish completed")
+def test_observer_failure_retains_staged_ranking_and_never_publishes(tmp_path,monkeypatch):
+    calls=[]
     def run(**kwargs):
-        assert kwargs["provisional"]
-        assert kwargs["backup"].is_relative_to(tmp_path/"work")
-        return {"action":"PROVISIONAL_RESULT_ONLY"}
-    monkeypatch.setattr(daily,"run_job",no_completed)
+        assert kwargs["defer_publication"]
+        calls.append("stage")
+        return {"action":"STAGED_KNOWN_OBSERVATION","run_id":"fixture",
+                "evidence":{"replay_network_calls":0},"output":"staged"}
+    def observer(*args):
+        assert calls==["stage"]
+        calls.append("observer")
+        raise daily.ProvisionalGateError("relevant source authority failure")
+    def forbidden(**kwargs):
+        pytest.fail("unverified boundary cannot publish")
     monkeypatch.setattr(daily,"run_current",run)
+    monkeypatch.setattr(daily,"_catalog_for_current",observer)
+    monkeypatch.setattr(daily,"run_job",forbidden)
+    monkeypatch.setattr(daily,"_publish_staged",forbidden)
     report=daily.run_daily(repo_root=REPO,work_root=tmp_path/"work",sandbox_root=tmp_path/"sandbox",
         acquisition_started_at=START)
-    assert report["completed"]["action"]=="HOLD_PROVISIONAL_BOUNDARY"
+    assert report["observer"]["status"]=="HOLD"
+    assert report["current"]["staged"]["output"]=="staged"
+    assert report["completed"]["action"]=="HOLD_OBSERVER"
+    job=next((tmp_path/"work").iterdir())
+    assert json.loads((job/"known-stage.json").read_text())["action"]=="STAGED_KNOWN_OBSERVATION"
+    assert json.loads((job/"daily-report.json").read_text())==report
+    assert calls==["stage","observer"]
 
 
 def test_transition_requires_previous_current_to_be_immediately_completed(tmp_path):

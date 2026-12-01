@@ -19,7 +19,7 @@ from pipelines.limitless_api_acquisition import run_limitless_api_acquisition
 from scripts.automatic_completed_meta_rollover import (
     ReplayEvidence, RolloverLock, validate_exact_offline_replay,
 )
-from scripts.latest_completed_meta_producer import build_bundle
+from scripts.latest_completed_meta_producer import build_bundle, _find_casefold_file
 from scripts.tcg_live_latest_completed import window_dict
 from scripts.tcg_live_latest_completed_job import (
     _api_config, _eligibility, _git_revision, _load_config,
@@ -27,6 +27,7 @@ from scripts.tcg_live_latest_completed_job import (
 )
 from scripts.tcg_live_provisional_current import (
     _matching_candidates, stage, verify_staged_plan, ProvisionalGateError,
+    historical_outside_catalog,
 )
 from scripts.tcg_live_identity_bind import build_bound_stage, exact_catalog_match, SET_PAGE
 from sources.limitless.tournament_api.object_store import (
@@ -139,10 +140,26 @@ def _catalog_for_current(repo, work, catalog, started, observer_report, cards_ht
     candidates = _matching_candidates(report, Path(observer_report))
     base = load_release_catalog_snapshot(catalog)
     last = base.releases[-1]
+    # A revised accepted boundary is not a new expansion.
+    catalog_document = json.loads(Path(catalog).read_text(encoding="utf-8"))
+    mapped = {row.code: row for row in base.releases}
+    known_sources = Store().latest()
+    for entry in catalog_document.get("candidate_provenance", {}).get("evidence", []):
+        if entry["code"] not in mapped:
+            continue
+        observed = known_sources.get(entry["source_url"])
+        if observed is None:
+            if report.get("coverage", {}).get("daily_policy"):
+                raise ProvisionalGateError("accepted release source missing from fresh coverage")
+            continue
+        if (observed["authority"] != "PASS" or observed["state"] != "EXACT"
+                or _utc(observed["time"]["calculated_utc"]) != mapped[entry["code"]].release_datetime):
+            raise ProvisionalGateError("accepted boundary source changed; review required")
     future = []
     for c in candidates:
         if c.get("expansion") and c.get("state") in {"OFFICIAL_CONFLICT", "QUARANTINED", "CANONICAL_PENDING", "DATE_CONFIRMED"}:
-            raise ProvisionalGateError("unresolved official expansion evidence; review required")
+            if c.get("state") == "QUARANTINED" or not historical_outside_catalog(c, base.releases[0].release_datetime):
+                raise ProvisionalGateError("unresolved official expansion evidence; review required")
         ts = c.get("accepted_exact_timestamp")
         if c.get("state") == "MACHINE_VERIFIED" and ts and _utc(ts) > last.release_datetime:
             future.append(_utc(ts))
@@ -176,14 +193,18 @@ def _catalog_for_current(repo, work, catalog, started, observer_report, cards_ht
 
 
 def run_current(*, repo, job, raw, backup, ranking, catalog, started,
-                provisional=False, client=None):
-    """Acquire one fresh observation, persist and replay before promotion."""
+                provisional=False, client=None, defer_publication=True, scope_mode="auto"):
+    """Acquire and stage one observation; only the controller may promote it."""
+    if not defer_publication:
+        raise ValueError("publication requires independent boundary verification")
     t0 = time.perf_counter()
     profile = repo / "config/tcg.yaml"
     profile_sha, catalog_sha = sha(profile), sha(catalog)
     cfg = _load_config(profile)
     api = _api_config(cfg)
-    release = resolve_release(load_release_catalog_snapshot(catalog), mode="auto",
+    if scope_mode != "auto" and not (provisional and scope_mode == "latest_completed"):
+        raise ValueError("closed staged scope requires provisional rollover")
+    release = resolve_release(load_release_catalog_snapshot(catalog), mode=scope_mode,
                               acquisition_started_at=started)
     scope = scope_for_release(release, acquisition_started_at=started, game="PTCG",
                               format="STANDARD", policy_id=api["scope_policy_id"])
@@ -263,24 +284,70 @@ def run_current(*, repo, job, raw, backup, ranking, catalog, started,
                     effective_yaml_sha256=sha(offline), replay_network_calls=0,
                     mars_rows=result.diagnostics["mars_rows"])
     if provisional:
-        return {"action":"PROVISIONAL_RESULT_ONLY", "run_id":rid, "window":window,
+        return {"action":("PROVISIONAL_COMPLETED_RESULT_ONLY" if scope_mode == "latest_completed"
+                          else "PROVISIONAL_RESULT_ONLY"), "run_id":rid, "window":window,
                 "evidence":evidence, "output":str(replay.source_run)}
+    evidence["elapsed_before_publish_seconds"] = time.perf_counter() - t0
+    evidence["staged_input_hashes"] = _staged_hashes(replay.source_run)
+    staged = {"action":"STAGED_KNOWN_OBSERVATION", "run_id":rid, "window":window,
+              "evidence":evidence, "output":str(replay.source_run),
+              "elapsed_seconds":time.perf_counter()-t0}
+    return staged
+
+
+def _staged_hashes(source_run):
+    return {name: sha(_find_casefold_file(source_run, name)) for name in (
+        "decklists/top_meta/top_meta_decklist_latest.csv",
+        "matchups/raw/matchup_raw_latest.csv",
+        "rankings/mars/mars_ranking_latest.csv",
+        "run/run_manifest_latest.json")}
+
+
+def _publish_staged(*, repo, job, raw, backup, ranking, catalog, staged, observer):
+    """No new acquisition; preserve the protected producer reconciliation."""
+    if observer["status"] != "VERIFIED":
+        raise ValueError("CURRENT promotion requires verified boundary check")
+    if staged["action"] != "STAGED_KNOWN_OBSERVATION":
+        return staged
+    t0 = time.perf_counter()
+    rid, win, evidence = staged["run_id"], staged["window"], dict(staged["evidence"])
+    evidence["boundary_check"] = dict(observer)
+    live_manifest = raw / "acquisition" / "runs" / rid / "manifest.json"
+    offline = job / "effective.yaml"
+    replay = ReplayEvidence(source_run=Path(staged["output"]),
+        manifest_path=job / "raw-replay" / "runs" / evidence["replay_run_id"] / "manifest.json",
+        diagnostics_path=job / "raw-replay" / "runs" / evidence["replay_run_id"] / "diagnostics.json")
+    checks = ((live_manifest, "raw_manifest_sha256"), (repo / "config/tcg.yaml", "source_config_sha256"),
+              (catalog, "catalog_sha256"), (offline, "effective_yaml_sha256"),
+              (replay.manifest_path, "replay_manifest_sha256"), (backup / (rid + ".zip"), "backup_sha256"))
+    def verify():
+        if observer["mode"] == "daily":
+            from official_release_observer.storage import Store
+            store = Store()
+            receipts = store.receipts()
+            if (not receipts or receipts[-1]["review_digest"] != observer["review_digest"]
+                    or sha(job.parent / "official-observer.json") != observer["report_sha256"]):
+                raise ValueError("observer evidence superseded before publication")
+        if any(sha(path) != evidence[key] for path, key in checks):
+            raise ValueError("staged CURRENT provenance changed before publication")
+        if _git_revision(repo) != evidence["source_revision"]:
+            raise ValueError("staged CURRENT revision changed")
+        if _staged_hashes(replay.source_run) != evidence["staged_input_hashes"]:
+            raise ValueError("staged CURRENT inputs changed")
+    verify()
+    validate_exact_offline_replay(live_manifest, replay)
     bundle = job / "bundle"
     build_bundle(source_run=replay.source_run, config_path=offline, bundle_dir=bundle,
-                 set_code=release.code, set_name=release.name, acquired_on=started.date().isoformat(),
-                 acquisition_manifest=live_manifest, source_revision=revision,
+                 set_code=win["code"], set_name=win["name"], acquired_on=_utc(win["end"]).date().isoformat(),
+                 acquisition_manifest=live_manifest, source_revision=evidence["source_revision"],
                  game_code="PTCG", game_name="Pokémon TCG Live", meta_label="TCG Live",
                  public_prefix="private/current", current_window=True)
-    if (sha(live_manifest) != persisted.source_manifest_sha256
-            or sha(profile) != profile_sha or sha(catalog) != catalog_sha
-            or sha(offline) != evidence["effective_yaml_sha256"]):
-        raise ValueError("CURRENT provenance changed before publication")
-    evidence["elapsed_before_publish_seconds"] = time.perf_counter() - t0
-    target, published = publish_current(root=ranking, bundle_dir=bundle, window=window,
+    verify()
+    target, published = publish_current(root=ranking, bundle_dir=bundle, window=win,
                                         run_id=rid, evidence=evidence)
-    return {"action":"published_current", "run_id":rid, "window":window,
+    return {"action":"published_current", "run_id":rid, "window":win,
             "evidence":evidence, "output":str(target), "outputs":published["outputs"],
-            "elapsed_seconds":time.perf_counter()-t0}
+            "elapsed_seconds":staged["elapsed_seconds"]+time.perf_counter()-t0}
 
 
 def _validate_transition(prior, catalog, started):
@@ -339,41 +406,84 @@ def run_daily(*, repo_root, work_root, sandbox_root=None, seed_run=None,
         if not cfg.get("publication", {}).get("onedrive", {}).get("enabled"):
             raise ValueError("private publication disabled by profile")
         catalog = repo / _api_config(cfg)["release_catalog"]
-        if sandbox_root is None:
-            # Reuse the bounded official observer. Never infer a future boundary
-            # from Tournament API results or accept an old report as fresh proof.
-            import contextlib
-            from official_release_observer.__main__ import main as observe
-            with (job / "official-observer.json").open("x", encoding="utf-8") as out:
-                with contextlib.redirect_stdout(out):
-                    if observe(["--network", "--save"]) != 0:
-                        raise ProvisionalGateError("official discovery incomplete; prior reference retained")
-            # _catalog_for_current validates the newest immutable receipt.
-            observer_report = None
-        selected_catalog, provisional = _catalog_for_current(repo, job, catalog, started,
-                                                               observer_report, cards_html,
-                                                               sandbox_root is None)
-        # Keep completed policy and immutable archive; NOOP is not an early return.
+        # Stage against the accepted catalog first. No canonical bundle or
+        # pointer exists until the independent boundary check succeeds.
+        _validate_transition(prior, catalog, started)
+        known_stage = run_current(repo=repo, job=job / "current", raw=raw,
+            backup=backup, ranking=ranking, catalog=catalog, started=started,
+            defer_publication=True, client=client)
+        (job / "known-stage.json").write_text(json.dumps(known_stage, indent=2, ensure_ascii=False), encoding="utf-8")
+        observer = {"status":"VERIFIED", "mode":"fixture" if sandbox_root is not None else "daily"}
+        try:
+            if sandbox_root is None:
+                import contextlib
+                from official_release_observer.__main__ import main as observe
+                path = job / "official-observer.json"
+                t_observer = time.perf_counter()
+                with path.open("x", encoding="utf-8") as out:
+                    with contextlib.redirect_stdout(out):
+                        rc = observe(["--network", "--save", "--daily-check"])
+                observation = json.loads(path.read_text(encoding="utf-8"))
+                from official_release_observer.parsing import stable, sha as observer_sha
+                review_digest = observer_sha(stable(observation))
+                coverage = observation["coverage"]
+                observer.update(report_sha256=sha(path), review_digest=review_digest, complete=coverage["complete"],
+                    coverage_errors=coverage["coverage_errors"],
+                    http_requests=coverage.get("http_requests"),
+                    discovered_count=coverage.get("discovered_count"),
+                    skipped_unchanged_non_events=len(coverage.get("skipped_unchanged_non_events", [])),
+                    excluded_known_nonmembers=coverage.get("excluded_known_nonmembers", []),
+                    elapsed_seconds=time.perf_counter()-t_observer)
+                if rc != 0:
+                    raise ProvisionalGateError("official discovery incomplete; prior reference retained")
+                observer_report = None
+            selected_catalog, provisional = _catalog_for_current(repo, job, catalog, started,
+                                                                   observer_report, cards_html,
+                                                                   sandbox_root is None)
+        except (ValueError, OSError) as exc:
+            # Unknown or degraded authority can never permit canonical visibility.
+            observer.update(status="HOLD", reason=str(exc))
+            report = {"completed":{"action":"HOLD_OBSERVER"},
+                      "current":{"action":"HOLD_OBSERVER", "staged":known_stage},
+                      "observer":observer, "started":_stamp(started)}
+            (job / "daily-report.json").write_text(json.dumps(report, indent=2, ensure_ascii=False), encoding="utf-8")
+            return report
         if provisional:
-            completed = {"action":"HOLD_PROVISIONAL_BOUNDARY"}
-            # R3 candidate-only branch: no real OneDrive writes or canonical promotion.
+            # Re-select each half-open scope using canonical RF1. The shared
+            # provisional pool reuses verified stable snapshots; recent and
+            # conservative tournaments still obey the existing refresh policy.
             p = job / "provisional-evidence"
             provisional_raw = work / "provisional-raw"
             _safe_path(provisional_raw)
             provisional_raw.mkdir(parents=True, exist_ok=True)
-            current = run_current(repo=repo, job=job / "current", raw=provisional_raw,
+            rid = known_stage["run_id"]
+            e = known_stage["evidence"]
+            archive_path = backup / (rid + ".zip")
+            if sha(archive_path) != e["backup_sha256"]:
+                raise ValueError("known observation backup changed")
+            archive = verify_archive(archive_path, backend, rid)
+            restored = restore_canonical_raw_run(provisional_raw / "acquisition", rid, archive)
+            if restored.source_manifest_sha256 != e["raw_manifest_sha256"]:
+                raise ValueError("rollover seed provenance mismatch")
+            finalized = run_current(repo=repo, job=job / "provisional-completed", raw=provisional_raw,
+                backup=p / "backup", ranking=ranking, catalog=selected_catalog,
+                started=started, provisional=True, scope_mode="latest_completed", client=client)
+            completed = {"action":"HOLD_PROVISIONAL_BOUNDARY", "candidate":finalized}
+            current = run_current(repo=repo, job=job / "provisional-current", raw=provisional_raw,
                 backup=p / "backup", ranking=ranking, catalog=selected_catalog,
                 started=started, provisional=True, client=client)
+            observer["status"] = "NEW_BOUNDARY_PROVISIONAL"
         else:
-            _validate_transition(prior, selected_catalog, started)
+            if Path(selected_catalog).resolve() != Path(catalog).resolve():
+                raise ValueError("nonprovisional catalog substitution")
             completed = run_job(repo_root=repo, work_root=job / "completed",
                 acquisition_started_at=started, publish_private=True,
                 private_raw_root=raw, private_backup_root=backup, private_ranking_root=ranking,
                 private_client=client)
-            current = run_current(repo=repo, job=job / "current", raw=raw,
-                backup=backup, ranking=ranking, catalog=selected_catalog,
-                started=started, client=client)
-        report = {"completed":completed, "current":current, "started":_stamp(started)}
+            current = _publish_staged(repo=repo, job=job / "current", raw=raw, backup=backup,
+                ranking=ranking, catalog=catalog, staged=known_stage, observer=observer)
+        report = {"completed":completed, "current":current, "observer":observer,
+                  "known_observation":known_stage, "started":_stamp(started)}
         (job / "daily-report.json").write_text(json.dumps(report, indent=2, ensure_ascii=False), encoding="utf-8")
         return report
 
@@ -397,7 +507,7 @@ def main():
         args.report.parent.mkdir(parents=True, exist_ok=True)
         args.report.write_text(json.dumps(report, indent=2, ensure_ascii=False), encoding="utf-8")
     print(json.dumps(report, indent=2, ensure_ascii=False))
-    return 0
+    return 1 if report.get("observer", {}).get("status") == "HOLD" else 0
 
 
 if __name__ == "__main__":

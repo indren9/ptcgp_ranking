@@ -469,3 +469,49 @@ Do not derive a TCG Live date from a physical release-date offset.
 
 After validation, refreshing `public/tcg-live/latest-meta/` is an intentional
 product decision, not an automatic service obligation.
+
+
+## TCG-DAILY-ORCHESTRATION-01 — candidate (2026-12-01)
+
+Authority: [approved correction](https://github.com/indren9/ptcgp_ranking/issues/38#issuecomment-7313693464).
+The G3 production exercise on PR #49 stopped before acquisition because the
+generic landing-page crawl admitted a global rules banner. Production was
+rolled back; this candidate does not authorize another deployment.
+
+- Freeze one UTC observation time and use the accepted catalog. Acquire,
+  persist/backup, restore and replay the known scope before checking release
+  evidence. The result is a staged observation, not a CURRENT/COMPLETED bundle.
+- The daily observer uses fresh category RSS, scoped category landing and
+  advertised category sitemap. Legacy off-category observations remain immutable
+  but are not rechecked as category members when their sealed category differs
+  and no fresh or historical category membership exists. Missing genuine
+  members, relevant authority failures and unresolved scope evidence hold.
+- After a complete baseline with the daily policy, the fresh sitemap revision
+  token may avoid re-reading only a previously verified explicit non-expansion
+  event with unchanged URL, token, identity and parser/authority versions and
+  no RSS signal. New, changed, ambiguous, exact-release and missing-token
+  evidence is re-read. No arbitrary age/TTL grants permission to skip; an
+  incomplete baseline triggers full bounded reconciliation. Provider lastmod
+  is a revision signal, never proof of a release boundary.
+- Current-scope conflicts hold. Sealed conflicts demonstrably before the
+  earliest accepted catalog window (dated event, publication and any edit
+  evidence all outside that window) remain unresolved historical evidence, not
+  new expansion candidates. Accepted mapped source timestamps must match the
+  catalog. Unknown or superseded observer evidence never advances visibility.
+- After verified no new boundary, the protected completed route runs and the
+  staged CURRENT is reconciled by the existing producer and promoted with
+  observer receipt and source/input hashes. On observer failure retain the RAW,
+  backup, staged ranking/replay and explicit HOLD report; return nonzero from
+  the CLI; preserve prior CURRENT and COMPLETED pointers.
+- If a new official boundary is verified but the catalog is not canonically
+  approved, keep the old/new results isolated in R3 TEMP/BOUND staging. Restore
+  the known observation's verified archive into the candidate pool and
+  independently select/replay the closed and open half-open scopes with distinct
+  manifests. RF1 still mandates fresh discovery per LIVE scope and refresh of
+  recent/conservative snapshots; stable compatible payloads are reused. No
+  relabeling, no canonical finalization/promotion before owner approval.
+- With a genuinely approved new catalog, the existing canonical COMPLETED
+  finalizer and private CURRENT publisher preserve the prior lineage. All
+  publication checks and rollback protections remain operative. No changes to
+  Pocket, public workflows, scheduler, methodology, effective science config or
+  FROZEN.
