@@ -123,6 +123,41 @@ def _matching_candidates(report: Mapping[str, Any], report_path: Path | None = N
     return computed
 
 
+def historical_outside_catalog(candidate, catalog_start):
+    """Distinguish sealed pre-catalog evidence; never resolve its conflicts."""
+    from official_release_observer.storage import Store
+    from datetime import date, timedelta
+
+    ids = set(candidate.get("observation_ids") or ())
+    if not ids:
+        return False
+    rows = [o for o in Store().latest().values() if o["observation_id"] in ids]
+    if {o["observation_id"] for o in rows} != ids:
+        return False
+    try:
+        for o in rows:
+            if o["authority"] != "PASS" or not o["time"]:
+                return False
+            if date.fromisoformat(o["time"]["date"]) >= catalog_start.date():
+                return False
+            published = datetime.fromisoformat(o["published_at"].replace("Z", "+00:00"))
+            if published.utcoffset() is None or published >= catalog_start:
+                return False
+            if o.get("edited_at"):
+                edited = datetime.fromisoformat(o["edited_at"].replace("Z", "+00:00"))
+                if edited.utcoffset() is None or edited >= catalog_start:
+                    return False
+            if o.get("raw_edit_label"):
+                # Calendar relevance only, not a release timestamp. A full
+                # day margin accounts for the unverified label timezone.
+                m = re.fullmatch(r"Edited ([A-Za-z]+ [0-9]{1,2}, [0-9]{4}) [0-9]{1,2}:[0-9]{2}(?:AM|PM) by .+\.", o["raw_edit_label"])
+                if not m or datetime.strptime(m[1], "%B %d, %Y").date() + timedelta(days=1) >= catalog_start.date():
+                    return False
+        return True
+    except (ValueError, TypeError, KeyError, AttributeError):
+        return False
+
+
 def _base_catalog(catalog_path: Path) -> tuple[dict[str, Any], dict[str, Any]]:
     from sources.limitless.tournament_api.release_catalog import load_release_catalog_snapshot
 
@@ -145,12 +180,14 @@ def provisional_event(
     catalog, current = _base_catalog(catalog_path)
     candidates = _matching_candidates(report, report_path)
     base_start = _utc(current["release_datetime"])
+    catalog_start = _utc(catalog["releases"][0]["release_datetime"])
     eligible = []
     for c in candidates:
         ts = c.get("accepted_exact_timestamp")
         if c.get("state") != "MACHINE_VERIFIED" or not ts:
             # Unknown, ambiguous or contradictory new events remain unavailable.
-            if c.get("expansion") and c.get("state") == "OFFICIAL_CONFLICT":
+            if (c.get("expansion") and c.get("state") == "OFFICIAL_CONFLICT"
+                    and not historical_outside_catalog(c, catalog_start)):
                 raise ProvisionalGateError("official release conflict needs review")
             continue
         at = _utc(ts)

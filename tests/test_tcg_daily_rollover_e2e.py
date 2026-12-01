@@ -158,5 +158,106 @@ def test_receipted_temp_and_bound_stage_run_without_canonical_publication(tmp_pa
     assert second["current"]["evidence"]["metrics"]["tournaments_stable_reused"]==1
     assert latest_current(sandbox/"ranking") is None
     assert latest_completed(sandbox/"ranking") is None
-    assert not (sandbox/"backup").exists()
+    assert (sandbox/"backup").exists()  # known-stage RAW is retained even on a provisional boundary
+    assert first["known_observation"]["action"]=="STAGED_KNOWN_OBSERVATION"
+    assert first["completed"]["candidate"]["action"]=="NO_ELIGIBLE_DATA"
+    assert second["known_observation"]["action"]=="STAGED_KNOWN_OBSERVATION"
+    assert sha(catalog_path)==initial
+
+
+def test_observer_hold_preserves_prior_pointer_and_real_staged_replay(tmp_path,monkeypatch):
+    repo=tmp_path/"repo"
+    (repo/"config").mkdir(parents=True)
+    (repo/"data/reference").mkdir(parents=True)
+    shutil.copyfile(REPO/"config/tcg.yaml",repo/"config/tcg.yaml")
+    catalog_path=repo/"data/reference/ptcg_live_windows.json"
+    catalog(catalog_path,False)
+    monkeypatch.chdir(repo)
+    monkeypatch.setattr(daily,"_git_revision",lambda root:"fixture-revision")
+    monkeypatch.setattr(completed,"_git_revision",lambda root:"fixture-revision")
+    monkeypatch.setattr(daily,"_catalog_for_current",lambda repo,job,catalog,*a:(catalog,False))
+    sandbox=tmp_path/"sandbox"
+    work=tmp_path/"work"
+    daily.run_daily(repo_root=repo,work_root=work,sandbox_root=sandbox,
+                    acquisition_started_at=FIRST,client=Client())
+    pointer=sandbox/"ranking/current/standard/latest.json"
+    before=sha(pointer)
+    previous=latest_current(sandbox/"ranking")
+    completed_before=latest_completed(sandbox/"ranking")
+    def failed(repo,job,catalog,*args):
+        stage=json.loads((job/"known-stage.json").read_text())
+        assert stage["action"]=="STAGED_KNOWN_OBSERVATION"
+        assert not (job/"current/bundle").exists()
+        assert sha(pointer)==before
+        raise daily.ProvisionalGateError("fixture relevant source failure")
+    monkeypatch.setattr(daily,"_catalog_for_current",failed)
+    client=Client()
+    report=daily.run_daily(repo_root=repo,work_root=work,sandbox_root=sandbox,
+                           acquisition_started_at=SECOND,client=client)
+    staged=report["current"]["staged"]
+    assert report["observer"]["status"]=="HOLD"
+    assert staged["evidence"]["replay_network_calls"]==0
+    assert staged["evidence"]["metrics"]["tournaments_stable_reused"]>=1
+    assert (sandbox/"backup"/(staged["run_id"]+".zip")).is_file()
+    assert sha(pointer)==before and latest_current(sandbox/"ranking")==previous
+    assert latest_completed(sandbox/"ranking")==completed_before
+    assert sum(name=="discovery" for name,_ in client.calls)==1
+
+
+def test_new_boundary_splits_staged_observation_and_reuses_stable_payloads(tmp_path,monkeypatch):
+    from test_official_release_observer import observation
+    from official_release_observer import storage as observer_storage
+    from official_release_observer.parsing import stable, sha as observer_sha
+    repo=tmp_path/"repo"
+    (repo/"config").mkdir(parents=True)
+    (repo/"data/reference").mkdir(parents=True)
+    shutil.copyfile(REPO/"config/tcg.yaml",repo/"config/tcg.yaml")
+    catalog_path=repo/"data/reference/ptcg_live_windows.json"
+    base=json.loads((REPO/"data/reference/ptcg_live_windows.json").read_text())
+    base["releases"]=base["releases"][:2]
+    base["releases"][-1].update(next_release_datetime=None,is_current=True)
+    catalog_path.write_text(json.dumps(base),encoding="utf-8")
+    initial=sha(catalog_path)
+    monkeypatch.chdir(repo)
+    monkeypatch.setattr(daily,"_git_revision",lambda root:"fixture-revision")
+    monkeypatch.setattr(observer_storage,"ROOT",tmp_path/"observer")
+    store=observer_storage.Store()
+    observed=observation()
+    review_data=store.save([observed],{"complete":True,"coverage_errors":[]},"2026-09-17T12:00:00Z")
+    review=store.root/"reviews"/(observer_sha(stable(review_data))+".json")
+    client=Client()
+    old=client.details["t-current"]
+    new=client.details["t-new"]
+    old["date"]="2026-09-15T16:59:59Z"
+    new["date"]="2026-09-15T17:00:00Z"
+    client.details={"t-current":old,"t-new":new}
+    sandbox=tmp_path/"sandbox"
+    work=tmp_path/"work"
+    report=daily.run_daily(repo_root=repo,work_root=work,sandbox_root=sandbox,
+        acquisition_started_at=datetime(2026,9,20,13,tzinfo=UTC),observer_report=review,client=client)
+    assert report["observer"]["status"]=="NEW_BOUNDARY_PROVISIONAL"
+    known=report["known_observation"]
+    closed=report["completed"]["candidate"]
+    opened=report["current"]
+    assert known["action"]=="STAGED_KNOWN_OBSERVATION"
+    assert closed["action"]=="PROVISIONAL_COMPLETED_RESULT_ONLY"
+    assert opened["action"]=="PROVISIONAL_RESULT_ONLY"
+    assert closed["window"]["end"]==opened["window"]["start"]=="2026-09-15T17:00:00Z"
+    raw=work/"provisional-raw/acquisition"
+    km=validate_local_run_evidence(sandbox/"raw/acquisition",known["run_id"])
+    cm=validate_local_run_evidence(raw,closed["run_id"])
+    nm=validate_local_run_evidence(raw,opened["run_id"])
+    assert len({km["run_id"],cm["run_id"],nm["run_id"]})==3
+    assert cm["selection"]["tournament_ids"]==["t-current"]
+    assert nm["selection"]["tournament_ids"]==["t-new"]
+    refs=lambda m:{(r["tournament_id"],r["payload_type"]):r["sha256"]
+                   for r in m["raw"]["snapshot_refs"] if r["tournament_id"]}
+    assert refs(km)=={**refs(cm),**refs(nm)}
+    assert closed["evidence"]["metrics"]["tournaments_stable_reused"]==1
+    assert opened["evidence"]["metrics"]["tournaments_stable_reused"]==1
+    assert sum(name=="discovery" for name,_ in client.calls)==3
+    assert all(client.calls.count((name,tid))==1 for name in ("details","standings","pairings") for tid in client.details)
+    assert all(x["evidence"]["replay_network_calls"]==0 for x in (known,closed,opened))
+    assert latest_current(sandbox/"ranking") is None
+    assert latest_completed(sandbox/"ranking") is None
     assert sha(catalog_path)==initial
