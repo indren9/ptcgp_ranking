@@ -36,16 +36,25 @@ def bundle(path, win, rid):
         "snapshot":{"collection_window":{k:win[k] for k in ("start","end")}},
         "source":{"acquisition":"Tournament API","contains_personal_data":False,
             "tournament_api":{"catalog_version":win["catalog_version"],"run_id":rid}},
-        "outputs":{"ranking":{"sha256":current.sha(path/"ranking.csv")},
+        "inputs":{"acquisition_manifest":{"run_id":rid,"sha256":"a"*64}},
+        "configuration":{"profile_sha256":"b"*64,"source_revision":"fixture-revision"},
+        "outputs":{"ranking":{"sha256":current.sha(path/"ranking.csv"),"rows":1},
                    "heatmap":{"sha256":current.sha(path/"heatmap.png")}}}
     (path / "manifest.json").write_text(json.dumps(manifest),encoding="utf-8")
     return path
 
 
+def receipt(rid):
+    return {"raw_manifest_sha256":"a"*64,"effective_yaml_sha256":"b"*64,
+            "backup_sha256":"c"*64,"replay_manifest_sha256":"d"*64,
+            "source_revision":"fixture-revision","replay_network_calls":0,
+            "replay_run_id":"replay-"+rid,"mars_rows":1}
+
+
 def publish(tmp_path, win, rid, **kwargs):
     return current.publish_current(root=tmp_path/"ranking",
         bundle_dir=bundle(tmp_path/rid,win,rid),window=win,run_id=rid,
-        evidence={"test":rid},**kwargs)
+        evidence=kwargs.pop("evidence",receipt(rid)),**kwargs)
 
 
 def test_same_ranking_new_raw_advances_pointer_and_keeps_history(tmp_path):
@@ -176,3 +185,35 @@ def test_current_acquisition_passes_explicit_tcg_scope(tmp_path, monkeypatch):
         daily.run_current(repo=REPO,job=tmp_path/"job",raw=tmp_path/"raw",
             backup=tmp_path/"backup",ranking=tmp_path/"ranking",
             catalog=REPO/"data/reference/ptcg_live_windows.json",started=START)
+
+
+def test_invalid_replay_receipt_cannot_replace_current(tmp_path):
+    a,_=publish(tmp_path,window(),"run-one")
+    bad=receipt("run-two")
+    bad["replay_network_calls"]=1
+    with pytest.raises(ValueError,match="evidence mismatch"):
+        publish(tmp_path,window(end="2026-11-27T13:00:00Z"),"run-two",evidence=bad)
+    assert current.latest_current(tmp_path/"ranking")[0]==a
+
+
+def test_binding_fetch_is_reference_only_and_bounded(tmp_path,monkeypatch):
+    import requests
+    class Response:
+        status_code=200
+        url=daily.SET_PAGE
+        def __enter__(self): return self
+        def __exit__(self,*args): pass
+        def iter_content(self,chunk_size):
+            assert chunk_size==65536
+            yield b'<a href="/cards/30C">30th Celebration</a>'
+    def get(url,**kwargs):
+        assert url==daily.SET_PAGE
+        assert kwargs["allow_redirects"] is False
+        assert kwargs["stream"] is True
+        assert kwargs["timeout"]==20
+        return Response()
+    monkeypatch.setattr(requests,"get",get)
+    path=daily._fetch_binding_reference(tmp_path)
+    receipt=json.loads((tmp_path/"identity-reference-receipt.json").read_text())
+    assert receipt["sha256"]==current.sha(path)
+    assert daily.exact_catalog_match(path.read_text(),"30th Celebration")[0]=="30C"

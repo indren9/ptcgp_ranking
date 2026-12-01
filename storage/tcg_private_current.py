@@ -48,6 +48,28 @@ def _generation(root, window, run_id):
     return root / "current" / "standard" / _set_dir_name(window) / "runs" / run_id
 
 
+def _verify_evidence(manifest, evidence, run_id):
+    """Cross-check the production reconciliation receipt before visibility."""
+    source = manifest.get("source") or {}
+    api = source.get("tournament_api") or {}
+    raw_input = (manifest.get("inputs") or {}).get("acquisition_manifest") or {}
+    config = manifest.get("configuration") or {}
+    if (source.get("acquisition") != "Tournament API"
+            or api.get("run_id") != run_id or raw_input.get("run_id") != run_id
+            or raw_input.get("sha256") != evidence.get("raw_manifest_sha256")
+            or config.get("profile_sha256") != evidence.get("effective_yaml_sha256")
+            or config.get("source_revision") != evidence.get("source_revision")
+            or evidence.get("replay_network_calls") != 0
+            or evidence.get("mars_rows") != manifest["outputs"]["ranking"].get("rows")
+            or not evidence.get("mars_rows")):
+        raise ValueError("CURRENT acquisition/replay evidence mismatch")
+    for key in ("raw_manifest_sha256","effective_yaml_sha256","backup_sha256","replay_manifest_sha256"):
+        if not re.fullmatch(r"[0-9a-f]{64}", str(evidence.get(key) or "")):
+            raise ValueError("CURRENT evidence hash missing or invalid: " + key)
+    if not RUN_ID.fullmatch(str(evidence.get("replay_run_id") or "")):
+        raise ValueError("CURRENT replay identity missing")
+
+
 def _verify_generation(root, pointer):
     if pointer.get("schema_version") != 1:
         raise ValueError("unknown CURRENT pointer schema")
@@ -66,6 +88,7 @@ def _verify_generation(root, pointer):
             or manifest.get("raw_run_id") != pointer["run_id"]
             or not _utc(window["start"]) < _utc(window["end"])):
         raise ValueError("CURRENT manifest identity mismatch")
+    _verify_evidence(manifest, manifest["evidence"], pointer["run_id"])
     for kind in ("ranking", "heatmap"):
         file = path / FILES[kind]
         _safe_path(file)
@@ -99,6 +122,7 @@ def publish_current(*, root, bundle_dir, window, run_id, evidence, failure_injec
             or verified["source"]["tournament_api"]["catalog_version"] != window["catalog_version"]
             or verified["source"]["tournament_api"]["run_id"] != run_id):
         raise ValueError("CURRENT bundle scope mismatch")
+    _verify_evidence(verified, evidence, run_id)
     previous = latest_current(root)
     if previous:
         old = previous[1]["window"]

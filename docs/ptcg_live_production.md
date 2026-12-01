@@ -53,16 +53,23 @@ The earlier P2 and frozen statements below are historical evidence, not rewritte
   COMPLETED remains under `Ranking/standard/` and never accepts CURRENT.
   Pointer replacement is local atomic visibility, not cloud sync atomicity.
 - The existing official observer and R3 stage/binding gate are reused.
-  Unknown/conflicting or incomplete evidence fails closed. A verified TEMP or
-  bound staging catalog is candidate-only: no canonical promotion or
-  COMPLETED publication from it. Canonical rollover finalizes the previous
-  scope before publishing the next CURRENT; a missed boundary is held.
+  Private production requests a fresh bounded official review; only an
+  effective verified new event triggers one bounded Limitless card-catalog
+  reference GET and exact name/code binding (not tournament HTML acquisition).
+  Unknown/conflicting or incomplete temporal evidence fails closed; absent or
+  ambiguous identity mapping retains TEMP. A verified TEMP or bound staging
+  catalog is candidate-only: no canonical promotion or COMPLETED publication
+  from it. Canonical rollover finalizes the previous scope before publishing
+  the next CURRENT; a missed boundary is held.
 - See the [RAW contract](tcg-private-local-raw-contract.md) for shared private
   persistence and recovery. Public and Pocket entrypoints/flags remain unchanged.
 - After independent review and separate activation approval only: preserve the
   existing dedicated checkout, common launcher/mutex, sleep protection and
   10:15 task; change only the TCG module to `scripts.tcg_live_daily` with
   `--publish-private`, existing work/report arguments, and no public flags.
+  Before the first exercise, import an explicitly approved compatible DLR
+  RAW run into the existing local object store and verified ZIP backup; seed
+  the new acquisition pool only if absent, never relabel the archived scope.
   First exercise must verify both branches and actual private readback.
   Rollback restores the prior dedicated checkout and completed-only entrypoint;
   never delete valid CURRENT generations, RAW, ZIPs or completed history.

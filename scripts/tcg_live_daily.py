@@ -28,7 +28,7 @@ from scripts.tcg_live_latest_completed_job import (
 from scripts.tcg_live_provisional_current import (
     _matching_candidates, stage, verify_staged_plan, ProvisionalGateError,
 )
-from scripts.tcg_live_identity_bind import build_bound_stage
+from scripts.tcg_live_identity_bind import build_bound_stage, exact_catalog_match, SET_PAGE
 from sources.limitless.tournament_api.object_store import (
     persist_canonical_raw_run, restore_canonical_raw_run, validate_local_run_evidence,
 )
@@ -40,7 +40,6 @@ from storage.tcg_private_current import latest_current, publish_current, sha
 from storage.tcg_private_raw import (
     PersistentLocalRawStore, RawArchive, backup_run, private_raw_roots, verify_archive, _safe_path,
 )
-from storage.tcg_private_set_layout import ranking_root
 
 
 def _utc(value):
@@ -54,7 +53,9 @@ def _stamp(value):
 def _roots(repo, work, sandbox):
     if sandbox is None:
         raw, backup = private_raw_roots(repo)
-        return raw, backup, ranking_root()
+        ranking = backup.parent / "Ranking"
+        _safe_path(ranking)
+        return raw, backup, ranking
     root = Path(sandbox).resolve()
     _safe_path(Path(sandbox).absolute())
     if any("onedrive" in part.casefold() for part in work.parts):
@@ -95,7 +96,34 @@ def _seed(raw, backup, store, run_id, *, expected=None):
     return manifest
 
 
-def _catalog_for_current(repo, work, catalog, started, observer_report, cards_html):
+def _fetch_binding_reference(work):
+    """One bounded GET of the identity reference, never tournament data."""
+    import requests
+    limit = 8 * 1024 * 1024
+    try:
+        with requests.get(SET_PAGE, timeout=20, allow_redirects=False, stream=True,
+                          headers={"User-Agent":"MARS-TCG-Live-Identity/1.0"}) as response:
+            if response.status_code != 200 or response.url != SET_PAGE:
+                raise ProvisionalGateError("identity reference HTTP status/URL not verified")
+            data = bytearray()
+            for chunk in response.iter_content(chunk_size=65536):
+                data.extend(chunk)
+                if len(data) > limit:
+                    raise ProvisionalGateError("identity reference exceeds size bound")
+        data.decode("utf-8")
+    except (requests.RequestException, UnicodeError) as exc:
+        raise ProvisionalGateError("identity reference fetch failed") from exc
+    path = work / "limitless-cards-reference.html"
+    with path.open("xb") as out:
+        out.write(data)
+    receipt = {"source_url":SET_PAGE, "retrieved_at":_stamp(datetime.now(UTC)),
+               "sha256":sha(path), "bytes":len(data)}
+    (work / "identity-reference-receipt.json").write_text(json.dumps(receipt,indent=2),encoding="utf-8")
+    return path
+
+
+def _catalog_for_current(repo, work, catalog, started, observer_report, cards_html,
+                         fetch_reference=False):
     """Use the accepted canonical catalog or the existing sealed R3 stage.
     No candidate catalog is promoted by the daily job.
     """
@@ -125,7 +153,22 @@ def _catalog_for_current(repo, work, catalog, started, observer_report, cards_ht
     plan = stage(repo_root=repo, work_root=work / "provisional", report_path=Path(observer_report), catalog_path=catalog)
     plan_path = Path(plan["stage_root"]) / "provisional_plan.json"
     verified = verify_staged_plan(repo_root=repo, plan_path=plan_path)
+    if cards_html is None and fetch_reference:
+        try:
+            cards_html = _fetch_binding_reference(work)
+        except ProvisionalGateError as exc:
+            (work / "identity-binding-hold.json").write_text(
+                json.dumps({"status":"HOLD_TEMP", "reason":str(exc)}),encoding="utf-8")
     if cards_html is not None:
+        # A missing/ambiguous code does not invalidate the verified temporal
+        # event; retain TEMP. Integrity failures in the bound-stage builder
+        # are not suppressed.
+        try:
+            exact_catalog_match(Path(cards_html).read_text(encoding="utf-8"), verified["official_name"])
+        except ProvisionalGateError as exc:
+            (work / "identity-binding-hold.json").write_text(
+                json.dumps({"status":"HOLD_TEMP", "reason":str(exc)}),encoding="utf-8")
+            return Path(verified["stage_catalog"]), True
         bound = build_bound_stage(repo_root=repo, work_root=work / "provisional",
                                   plan_path=plan_path, cards_html_path=Path(cards_html))
         return Path(bound["catalog_path"]), True
@@ -137,6 +180,7 @@ def run_current(*, repo, job, raw, backup, ranking, catalog, started,
     """Acquire one fresh observation, persist and replay before promotion."""
     t0 = time.perf_counter()
     profile = repo / "config/tcg.yaml"
+    profile_sha, catalog_sha = sha(profile), sha(catalog)
     cfg = _load_config(profile)
     api = _api_config(cfg)
     release = resolve_release(load_release_catalog_snapshot(catalog), mode="auto",
@@ -188,6 +232,7 @@ def run_current(*, repo, job, raw, backup, ranking, catalog, started,
     persisted = persist_canonical_raw_run(acquisition, rid, backend)
     archive = backup_run(backend, backup, rid)
     evidence = {"raw_manifest_sha256": persisted.source_manifest_sha256,
+                "source_config_sha256": profile_sha, "catalog_sha256": catalog_sha,
                 "backup_sha256": sha(backup / (rid + ".zip")),
                 "raw_files": persisted.file_count, "raw_bytes": persisted.total_bytes,
                 "source_revision": revision, "metrics": metrics}
@@ -211,6 +256,9 @@ def run_current(*, repo, job, raw, backup, ranking, catalog, started,
         manifest_path=replay_raw / "runs" / replay_id / "manifest.json",
         diagnostics_path=replay_raw / "runs" / replay_id / "diagnostics.json")
     validate_exact_offline_replay(live_manifest, replay)
+    if (sha(live_manifest) != persisted.source_manifest_sha256
+            or sha(profile) != profile_sha or sha(catalog) != catalog_sha):
+        raise ValueError("CURRENT source or catalog changed during observation")
     evidence.update(replay_run_id=replay_id, replay_manifest_sha256=sha(replay.manifest_path),
                     effective_yaml_sha256=sha(offline), replay_network_calls=0,
                     mars_rows=result.diagnostics["mars_rows"])
@@ -223,6 +271,10 @@ def run_current(*, repo, job, raw, backup, ranking, catalog, started,
                  acquisition_manifest=live_manifest, source_revision=revision,
                  game_code="PTCG", game_name="Pokémon TCG Live", meta_label="TCG Live",
                  public_prefix="private/current", current_window=True)
+    if (sha(live_manifest) != persisted.source_manifest_sha256
+            or sha(profile) != profile_sha or sha(catalog) != catalog_sha
+            or sha(offline) != evidence["effective_yaml_sha256"]):
+        raise ValueError("CURRENT provenance changed before publication")
     evidence["elapsed_before_publish_seconds"] = time.perf_counter() - t0
     target, published = publish_current(root=ranking, bundle_dir=bundle, window=window,
                                         run_id=rid, evidence=evidence)
@@ -299,7 +351,8 @@ def run_daily(*, repo_root, work_root, sandbox_root=None, seed_run=None,
             # _catalog_for_current validates the newest immutable receipt.
             observer_report = None
         selected_catalog, provisional = _catalog_for_current(repo, job, catalog, started,
-                                                               observer_report, cards_html)
+                                                               observer_report, cards_html,
+                                                               sandbox_root is None)
         # Keep completed policy and immutable archive; NOOP is not an early return.
         if provisional:
             completed = {"action":"HOLD_PROVISIONAL_BOUNDARY"}
