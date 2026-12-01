@@ -356,10 +356,12 @@ def _fragment(
         or "Pokémon TCG Pocket"
     ).strip()
 
+    current = manifest.get("artifact") == "tcg-private-current"
+    meta_kind = "Current" if current else "Latest completed"
     rows = [
         "## See MARS in action",
         "",
-        f"### Latest completed {meta_label} meta: {snapshot['set']['code']} — {snapshot['set']['name']}",
+        f"### {meta_kind} {meta_label} meta: {snapshot['set']['code']} — {snapshot['set']['name']}",
         "",
         f"`{snapshot_game_name}` "
         f"`{snapshot['format'].title()}` "
@@ -393,8 +395,9 @@ def _fragment(
             "decisive matchup evidence.",
             "",
             "> [!IMPORTANT]",
-            "> MARS is an analytical ranking of this observed, completed meta—not a tournament forecast. "
-            "Sparse matchups, player skill, and later metagame shifts remain outside the score.",
+            ("> MARS is an analytical ranking of this observed CURRENT meta—not a tournament forecast. "
+             if current else "> MARS is an analytical ranking of this observed, completed meta—not a tournament forecast. ")
+            + "Sparse matchups, player skill, and later metagame shifts remain outside the score.",
             "",
             "Built from public tournament data provided by [Limitless TCG](https://limitlesstcg.com/). "
             "See the official [Limitless developer guide](https://docs.limitlesstcg.com/developer). "
@@ -419,6 +422,7 @@ def build_bundle(
     game_name: str = "Pokémon TCG Pocket",
     meta_label: str = "Pocket",
     public_prefix: str = "public/latest-meta",
+    current_window: bool = False,
 ) -> dict[str, Any]:
     import matplotlib.pyplot as plt
     import pandas as pd
@@ -493,6 +497,8 @@ def build_bundle(
         str(public_prefix).strip().rstrip("/")
     )
 
+    if current_window and (normalized_game != "PTCG" or api_manifest is None):
+        raise ValueError("CURRENT bundle is restricted to TCG Tournament API")
     if not normalized_game:
         raise ValueError("game_code must be non-empty")
     if not normalized_game_name:
@@ -645,7 +651,7 @@ def build_bundle(
 
     manifest: dict[str, Any] = {
         "schema_version": 1,
-        "artifact": "latest-completed-meta",
+        "artifact": "tcg-private-current" if current_window else "latest-completed-meta",
         "generated_at": timestamp,
         "game": normalized_game,
         "format": "standard",
@@ -670,8 +676,9 @@ def build_bundle(
                 else None
             ),
             "collection_scope": (
-                "Canonical completed release-window tournament evidence "
-                "acquired from the Limitless Tournament API."
+                ("Canonical CURRENT release-window tournament evidence "
+                 if current_window else "Canonical completed release-window tournament evidence ")
+                + "acquired from the Limitless Tournament API."
                 if api_manifest is not None
                 else
                 "Legacy set-level aggregate deck and matchup statistics "
@@ -824,15 +831,17 @@ def build_bundle(
         },
         "limitations": [
             (
-                "Tournament selection is bounded by the frozen completed "
-                "release window recorded in the acquisition manifest."
+                ("Tournament selection is bounded by the observed CURRENT "
+                 if current_window else "Tournament selection is bounded by the frozen completed ")
+                + "release window recorded in the acquisition manifest."
                 if api_manifest is not None
                 else
                 "Legacy source inputs do not encode an exact tournament "
                 "start/end window."
             ),
             "Coverage and match volume vary by deck; low-volume cells can be volatile.",
-            "The ranking describes the observed completed meta and is not a tournament forecast.",
+            ("The ranking describes the observed CURRENT meta and is not a tournament forecast."
+             if current_window else "The ranking describes the observed completed meta and is not a tournament forecast."),
         ],
     }
     manifest_path = bundle_dir / "manifest.json"

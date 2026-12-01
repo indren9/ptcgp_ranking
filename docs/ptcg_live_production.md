@@ -31,6 +31,49 @@ and carries no freshness SLA.
 
 Authority, deployed source revisions, QA and evidence: [P2 WBS](https://app.notion.com/p/4230b32ce547811983cafed6a7286d13) and [RAW contract](tcg-private-local-raw-contract.md). This review branch is not itself an authorization for remote integration.
 
+## TCG-DAILY-CURRENT-01 candidate addendum — 2026-12-01
+
+Authority: [implementation GO](https://github.com/indren9/ptcgp_ranking/issues/38#issuecomment-7308282796).
+Candidate only: separate owner review, merge and activation gates remain.
+The earlier P2 and frozen statements below are historical evidence, not rewritten.
+
+- The new private daily entrypoint is `python -m scripts.tcg_live_daily`.
+  It retains COMPLETED planning, finalization and verified NOOP but always
+  proceeds to an independent CURRENT acquisition when the canonical boundary
+  is known. Every successful daily observation gets a distinct RAW run and
+  private generation, even when ranking bytes are unchanged.
+- CURRENT uses the existing Tournament API, PTCGL eligibility, RF1 72-hour
+  stable RAW policy, 4-second pacing, exact replay from independently verified
+  backup and existing bundle reconciliation. The original acquisition scope
+  is pinned from the validated RAW manifest for explicit TCG replay.
+- CURRENT private consumer: `Ranking/current/standard/latest.json` points
+  to a hash-verified immutable generation in
+  `Ranking/current/standard/<CODE>__<NAME>/runs/<RAW_RUN_ID>/`.
+  The ranking, heatmap and manifest keep the P2 relative file names.
+  COMPLETED remains under `Ranking/standard/` and never accepts CURRENT.
+  Pointer replacement is local atomic visibility, not cloud sync atomicity.
+- The existing official observer and R3 stage/binding gate are reused.
+  Private production requests a fresh bounded official review; only an
+  effective verified new event triggers one bounded Limitless card-catalog
+  reference GET and exact name/code binding (not tournament HTML acquisition).
+  Unknown/conflicting or incomplete temporal evidence fails closed; absent or
+  ambiguous identity mapping retains TEMP. A verified TEMP or bound staging
+  catalog is candidate-only: no canonical promotion or COMPLETED publication
+  from it. Canonical rollover finalizes the previous scope before publishing
+  the next CURRENT; a missed boundary is held.
+- See the [RAW contract](tcg-private-local-raw-contract.md) for shared private
+  persistence and recovery. Public and Pocket entrypoints/flags remain unchanged.
+- After independent review and separate activation approval only: preserve the
+  existing dedicated checkout, common launcher/mutex, sleep protection and
+  10:15 task; change only the TCG module to `scripts.tcg_live_daily` with
+  `--publish-private`, existing work/report arguments, and no public flags.
+  Before the first exercise, import an explicitly approved compatible DLR
+  RAW run into the existing local object store and verified ZIP backup; seed
+  the new acquisition pool only if absent, never relabel the archived scope.
+  First exercise must verify both branches and actual private readback.
+  Rollback restores the prior dedicated checkout and completed-only entrypoint;
+  never delete valid CURRENT generations, RAW, ZIPs or completed history.
+
 ## Canonical acquisition source
 
 - Provider: Limitless

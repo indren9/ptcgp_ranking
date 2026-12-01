@@ -66,6 +66,7 @@ class LimitlessTournamentApiClient:
         self._request_lock = threading.Lock()
         self._last_request_started: float | None = None
         self._rate_limit_observations: list[RateLimitObservation] = []
+        self.network_attempt_count = 0
 
         self.session.headers.update(
             {
@@ -170,6 +171,7 @@ class LimitlessTournamentApiClient:
                 self._wait_for_slot()
                 self._last_request_started = self._monotonic()
                 try:
+                    self.network_attempt_count += 1
                     response = self.session.get(
                         self._url(path),
                         params={
