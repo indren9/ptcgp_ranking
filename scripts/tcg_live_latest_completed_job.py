@@ -206,7 +206,16 @@ def run_job(
     publish: bool = False,
     public_target: Path | None = None,
     publish_private: bool = False,
+    private_raw_root: Path | None = None,
+    private_backup_root: Path | None = None,
+    private_ranking_root: Path | None = None,
+    private_client: Any = None,
 ) -> dict[str, Any]:
+    overrides = (private_raw_root, private_backup_root, private_ranking_root)
+    if any(x is not None for x in overrides) and (not publish_private or not all(x is not None for x in overrides)):
+        raise ValueError("private daily roots must be provided together")
+    if private_client is not None and not all(x is not None for x in overrides):
+        raise ValueError("injected client requires private daily roots")
     if publish_private and publish:
         raise ValueError("public and private-only modes are mutually exclusive")
     repo_root = repo_root.resolve()
@@ -248,7 +257,9 @@ def run_job(
     )
 
     plan = (
-        plan_set_publication(catalog_path=catalog_path, acquisition_started_at=started)
+        (plan_set_publication(catalog_path=catalog_path, acquisition_started_at=started, root=private_ranking_root)
+         if private_ranking_root is not None else
+         plan_set_publication(catalog_path=catalog_path, acquisition_started_at=started))
         if publish_private else
         build_plan(catalog_path=catalog_path, state=state, acquisition_started_at=started)
     )
@@ -266,14 +277,20 @@ def run_job(
 
     # Explicit private-local mode, never an automatic fallback from S3.
     backup_root = None
-    if publish_private and backend_factory is None:
+    if private_raw_root is not None:
+        if backend_factory is not None:
+            raise ValueError("private daily mode never uses an external backend")
+        local_root, backup_root = private_raw_root, private_backup_root
+        backend = PersistentLocalRawStore(local_root)
+    elif publish_private and backend_factory is None:
         local_root, backup_root = private_raw_roots(repo_root)
         backend = PersistentLocalRawStore(local_root)
 
     scope = _scope(plan, api)
     eligibility = _eligibility(api)
 
-    live_raw_root = work_root / "raw-live"
+    live_raw_root = (private_raw_root / "acquisition" if private_raw_root is not None
+                     else work_root / "raw-live")
     replay_raw_root = work_root / "raw-replay"
 
     revision = _git_revision(repo_root)
@@ -311,6 +328,7 @@ def run_job(
         reuse_latest_raw=bool(
             api.get("reuse_latest_raw", True)
         ),
+        **({"client": private_client} if private_client is not None else {}),
     )
 
     run_id = str(live.manifest.run_id)
@@ -435,8 +453,9 @@ def run_job(
         if publish_private:
             if not onedrive_publication_enabled(cfg):
                 raise RuntimeError("private publication is disabled by profile")
-            onedrive_publication_result = publish_set_bundle(
-                bundle_dir=bundle_dir, plan=plan
+            onedrive_publication_result = (
+                publish_set_bundle(bundle_dir=bundle_dir, plan=plan, root=private_ranking_root)
+                if private_ranking_root is not None else publish_set_bundle(bundle_dir=bundle_dir, plan=plan)
             ).to_dict()
         elif onedrive_publication_enabled(cfg):
             try:

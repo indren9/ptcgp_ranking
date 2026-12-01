@@ -186,12 +186,14 @@ def _sha256(path: Path) -> str:
     return digest.hexdigest()
 
 
-def validate_bundle(bundle_dir: Path, plan: Mapping[str, Any]) -> dict[str, Any]:
+def validate_bundle(bundle_dir: Path, plan: Mapping[str, Any], *, allow_current: bool = False) -> dict[str, Any]:
     missing = [name for name in REQUIRED_BUNDLE_FILES if not (bundle_dir / name).is_file()]
     if missing:
         raise ValueError(f"Latest-meta bundle is missing required files: {', '.join(missing)}")
 
     manifest = read_json(bundle_dir / "manifest.json")
+    if (manifest or {}).get("artifact") == "tcg-private-current" and not allow_current:
+        raise ValueError("CURRENT bundle cannot enter a completed/public publisher")
     manifest_code = ((manifest or {}).get("set") or {}).get("code")
     planned_code = ((plan.get("completed_set") or {}).get("code"))
     if not manifest_code or str(manifest_code).casefold() != str(planned_code or "").casefold():

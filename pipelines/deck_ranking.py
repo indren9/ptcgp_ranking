@@ -600,6 +600,34 @@ def _api_resolved_scope_from_config(
     )
 
 
+def _tcg_offline_scope_time(
+    *, base: Path, cfg: dict[str, Any], started: datetime
+) -> datetime:
+    """Pin explicit TCG replay to the validated source run, never today's time."""
+    source = cfg.get("source") or {}
+    api = source.get("tournament_api") or {}
+    mode, code = _api_set_params(cfg)
+    if (
+        str(source.get("game") or "").upper() != "PTCG"
+        or str(api.get("execution_mode") or "").lower() != "offline"
+        or mode != "code"
+    ):
+        return started
+    from sources.limitless.tournament_api.object_store import validate_local_run_evidence
+    from sources.limitless.tournament_api.release_catalog import parse_utc_datetime
+
+    raw_root = _resolve_base_path(base, api.get("raw_store_root"), "data/raw/limitless_api")
+    replay_id = str(api.get("replay_run_id") or "").strip()
+    source_manifest = validate_local_run_evidence(raw_root, replay_id)
+    scope = source_manifest["scope"]
+    if scope["game"] != "PTCG" or scope["set_code"] != code:
+        raise ValueError("TCG replay source identity does not match explicit profile")
+    if scope["format"] != _api_format_from_config(cfg):
+        raise ValueError("TCG replay source format does not match explicit profile")
+    return parse_utc_datetime(source_manifest["acquisition_started_at"],
+                              field_name="acquisition_started_at")
+
+
 def _run_tournament_api_acquisition_for_production(
     *,
     base: Path,
@@ -2125,6 +2153,10 @@ def run_deck_ranking(
         core_input = result.frames.get("matchup_raw")
     else:
         acquisition_started_at = datetime.now(UTC)
+        if run_scrape:
+            acquisition_started_at = _tcg_offline_scope_time(
+                base=base, cfg=cfg, started=acquisition_started_at,
+            )
         cfg = _prepare_live_catalog_context(
             base=base,
             cfg=cfg,

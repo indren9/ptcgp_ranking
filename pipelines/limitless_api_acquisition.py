@@ -1143,6 +1143,8 @@ def _live_run(
             tournaments_conservative_refetched
         ),
         **_cache_diagnostics(client),
+        **({"network_calls": int(client.network_attempt_count)}
+           if scope.game == "PTCG" and hasattr(client, "network_attempt_count") else {}),
         "normalized_row_counts": {
             "tournaments": normalized.tournaments_rows,
             "participants": normalized.participants_rows,

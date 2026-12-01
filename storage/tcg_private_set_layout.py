@@ -110,6 +110,8 @@ def verify_set_directory(path: Path) -> dict[str, Any]:
             raise LayoutError("completed set file missing or redirected: " + relative)
     try:
         obj = json.loads((path / FILES["manifest"]).read_text(encoding="utf-8"))
+        if obj.get("artifact") == "tcg-private-current":
+            raise LayoutError("CURRENT cannot appear in the completed index")
         if obj.get("game") != "PTCG" or str(obj.get("format") or "").lower() != FORMAT:
             raise LayoutError("private set manifest has wrong game/format")
         if ((obj.get("source") or {}).get("acquisition")) != "Tournament API":
