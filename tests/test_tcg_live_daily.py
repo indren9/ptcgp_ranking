@@ -156,3 +156,23 @@ def test_unknown_observer_evidence_stops_before_acquisition(tmp_path,monkeypatch
         {"expansion":"Unknown","state":"OFFICIAL_CONFLICT"}])
     with pytest.raises(daily.ProvisionalGateError):
         daily._catalog_for_current(REPO,tmp_path,REPO/"data/reference/ptcg_live_windows.json",START,path,None)
+
+
+def test_current_acquisition_passes_explicit_tcg_scope(tmp_path, monkeypatch):
+    class CheckedScope(Exception):
+        pass
+    def acquire(**kwargs):
+        scope=kwargs["resolved_scope"]
+        assert scope.game=="PTCG"
+        assert scope.policy_id=="ptcg_tcgl_expansion_window_v1"
+        assert scope.set_code=="DLR"
+        assert scope.end_datetime==START
+        assert kwargs["eligibility"].allowed_platforms==("PTCGL",)
+        assert kwargs["min_request_interval_seconds"]==4.0
+        assert kwargs["cache_ttl_min"]==0
+        raise CheckedScope
+    monkeypatch.setattr(daily,"run_limitless_api_acquisition",acquire)
+    with pytest.raises(CheckedScope):
+        daily.run_current(repo=REPO,job=tmp_path/"job",raw=tmp_path/"raw",
+            backup=tmp_path/"backup",ranking=tmp_path/"ranking",
+            catalog=REPO/"data/reference/ptcg_live_windows.json",started=START)

@@ -152,6 +152,7 @@ def run_current(*, repo, job, raw, backup, ranking, catalog, started,
     revision = _git_revision(repo)
     live = run_limitless_api_acquisition(
         game="PTCG", format="STANDARD", set_mode="code", set_code=release.code,
+        resolved_scope=scope,
         acquisition_started_at=started, execution_mode="live", raw_store_root=acquisition,
         release_catalog=catalog, cache_root=raw / "cache",
         cache_ttl_min=float(api["cache_ttl_min"]),
