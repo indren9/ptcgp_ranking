@@ -634,6 +634,7 @@ def _run_tournament_api_acquisition_for_production(
     cfg: dict[str, Any],
     paths: ProjectPaths,
     acquisition_started_at: datetime,
+    private_pocket_backup: Any | None = None,
 ) -> tuple[dict[str, pd.DataFrame], dict[str, Path], dict[str, Any], Expansion, str, list[Expansion]]:
     source_cfg = cfg.get("source") or {}
     api_cfg = source_cfg.get("tournament_api") or {}
@@ -683,6 +684,22 @@ def _run_tournament_api_acquisition_for_production(
         reuse_latest_raw=bool(api_cfg.get("reuse_latest_raw", True)),
     )
 
+    backup_receipt = None
+    if private_pocket_backup is not None:
+        # Validate canonical RAW before even writing acquisition CSVs.
+        from storage.pocket_backup import archive_pocket_run
+        backup_receipt = archive_pocket_run(
+            raw_store_root, api_result.manifest.run_id, private_pocket_backup
+        )
+        log.info(
+            "[POCKET_BACKUP] %s | run_id=%s | independent_backup_exit_code=%s | receipt=%s",
+            backup_receipt["status"], api_result.manifest.run_id,
+            backup_receipt["backup_exit_code"], backup_receipt.get("receipt_path"),
+        )
+        if backup_receipt["status"] != "CLOUD_PENDING":
+            log.warning("[POCKET_BACKUP] archive-only retry required for %s | %s",
+                        api_result.manifest.run_id, backup_receipt.get("details"))
+
     bridged = bridge_tournament_api_frames(api_result.frames)
     scope = api_result.manifest.scope
     exp = Expansion(code=scope.set_code, name=scope.set_name, is_current=False, rotation=None)
@@ -722,6 +739,8 @@ def _run_tournament_api_acquisition_for_production(
         "deck_identity_map": identity_diag["mapping"],
         "duplicate_display_names": identity_diag["duplicate_display_names"],
     }
+    if backup_receipt is not None:
+        diagnostics["pocket_backup"] = backup_receipt
     return frames, outputs, diagnostics, exp, decks_url, catalog
 
 
@@ -2093,6 +2112,7 @@ def run_deck_ranking(
     heatmap_top_n: int = 10,
     configure_logs: bool = True,
     show_progress: bool = False,
+    private_pocket_backup: Any | None = None,
 ) -> DeckRankingResult:
     """Run the production ranking pipeline with one acquisition-source boundary.
 
@@ -2116,6 +2136,21 @@ def run_deck_ranking(
         cfg.setdefault("paths", {})["output_dir"] = str(output_dir)
 
     acquisition_source = _acquisition_source(cfg)
+    if private_pocket_backup is not None:
+        source_cfg = cfg.get("source") or {}
+        api_cfg = source_cfg.get("tournament_api") or {}
+        private_live = (
+            run_scrape
+            and acquisition_source == ACQUISITION_TOURNAMENT_API
+            and str(source_cfg.get("game") or "").upper() == "POCKET"
+            and str(api_cfg.get("execution_mode") or "live").lower() == "live"
+            and bool((cfg.get("publication") or {}).get("onedrive", {}).get("enabled"))
+        )
+        if not private_live:
+            raise ValueError(
+                "private Pocket RAW backup requires explicit Pocket canonical LIVE "
+                "acquisition and private local publication; never offline/shadow/TCG"
+            )
     preserve_zero_evidence = False
     alias_index_override: dict[str, str] | None = None
     canonical_dense_input = False
@@ -2181,6 +2216,7 @@ def run_deck_ranking(
                     cfg=cfg,
                     paths=paths,
                     acquisition_started_at=acquisition_started_at,
+                    private_pocket_backup=private_pocket_backup,
                 )
             )
             paths = init_paths(base, cfg, source_url=decks_url)

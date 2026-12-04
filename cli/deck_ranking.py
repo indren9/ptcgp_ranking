@@ -38,6 +38,12 @@ def build_parser() -> argparse.ArgumentParser:
     run.add_argument("--skip-heatmap", action="store_true", help="Skip WR heatmap generation.")
     run.add_argument("--skip-report", action="store_true", help="Skip Excel report generation.")
     run.add_argument("--progress", action="store_true", help="Show a tqdm progress bar during matchup scraping.")
+    # Inert unless explicitly activated by the dedicated private launcher in G4.
+    run.add_argument("--private-pocket-backup", action="store_true",
+                     help="Private Pocket LIVE only: independently archive canonical RAW.")
+    run.add_argument("--pocket-backup-dir", default=None)
+    run.add_argument("--pocket-backup-stage", default=None)
+    run.add_argument("--pocket-backup-receipts", default=None)
     run.set_defaults(func=_run_command)
 
     return parser
@@ -45,6 +51,23 @@ def build_parser() -> argparse.ArgumentParser:
 
 def _run_command(args: argparse.Namespace) -> int:
     base_dir = Path(args.base_dir).resolve()
+    backup = None
+    roots = (args.pocket_backup_dir, args.pocket_backup_stage, args.pocket_backup_receipts)
+    if args.private_pocket_backup:
+        if not all(roots) or args.skip_scrape:
+            raise ValueError(
+                "private Pocket backup requires all three explicit roots and LIVE acquisition"
+            )
+        if not all(Path(root).is_absolute() for root in roots):
+            raise ValueError("private Pocket backup roots must be absolute")
+        from storage.pocket_backup import PocketBackupSettings
+        backup = PocketBackupSettings(
+            archive_root=Path(args.pocket_backup_dir),
+            staging_root=Path(args.pocket_backup_stage),
+            receipt_root=Path(args.pocket_backup_receipts),
+        )
+    elif any(roots):
+        raise ValueError("Pocket backup roots require --private-pocket-backup")
     result = run_deck_ranking(
         base_dir=base_dir,
         config_path=args.config,
@@ -56,7 +79,17 @@ def _run_command(args: argparse.Namespace) -> int:
         run_report=not args.skip_report,
         heatmap_top_n=args.heatmap_top_n,
         show_progress=args.progress,
+        private_pocket_backup=backup,
     )
+    if backup is not None:
+        receipt = result.diagnostics.get("pocket_backup", {})
+        log.warning(
+            "POCKET_BACKUP_STATUS = %s | independent_backup_exit_code=%s | "
+            "ranking proceeds subject to original QA; receipt=%s",
+            receipt.get("status", "UNKNOWN"),
+            receipt.get("backup_exit_code", 22),
+            receipt.get("receipt_path", "UNAVAILABLE"),
+        )
     log.info("[DONE] outputs=%d | frames=%d", len(result.outputs), len(result.frames))
     log.info("LOCAL_PRODUCTION = PASS")
     if onedrive_publication_enabled(getattr(result, "cfg", {})):
