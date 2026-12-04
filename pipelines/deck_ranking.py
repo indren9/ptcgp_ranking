@@ -237,6 +237,20 @@ def _write_run_manifest(result: "DeckRankingResult") -> Path:
         },
         "config_summary": _compact_cfg_summary(result.cfg),
     }
+    if "pocket_backup" in result.diagnostics:
+        # Private opt-in only: refer to immutable receipts by identity/hash,
+        # not host paths, error text or full configuration.
+        backup = result.diagnostics["pocket_backup"]
+        manifest["diagnostics"]["pocket_backup"] = {
+            key: backup[key] for key in (
+                "run_id", "status", "backup_exit_code", "local_backup", "cloud_backup",
+                "source_manifest_sha256", "archive_name", "archive_sha256", "archive_bytes",
+                "receipt_id", "receipt_sha256", "config_evidence",
+            ) if key in backup
+        }
+        manifest["diagnostics"]["pocket_backup"]["config_runtime_check"] = result.diagnostics.get(
+            "pocket_config_runtime_check", "NOT_VERIFIED"
+        )
     return _write_json_artifact(manifest, result.paths, "run_manifest", result.expansion, result.cfg)
 
 
@@ -628,12 +642,55 @@ def _tcg_offline_scope_time(
                               field_name="acquisition_started_at")
 
 
+def _capture_pocket_profile(cfg, *, base, catalog_path, stages):
+    from storage.pocket_provenance import capture_effective_config
+    capture = capture_effective_config(cfg, base=base, catalog_path=catalog_path, stages=stages)
+    if "profile" not in capture:
+        return capture
+    # Match the existing Core conversion/default helpers; this is evidence,
+    # never a substitute configuration supplied to the scientific pipeline.
+    try:
+        pool = (cfg.get("analysis") or {}).get("candidate_pool") or {}
+        wild = (cfg.get("analysis") or {}).get("wildcard_pass") or {}
+        nan = cfg.get("nan_filter") or {}
+        mode = str(nan.get("mode", "fixed")).strip().lower()
+        ratio = _float_config(nan.get("max_nan_ratio"), 0.15)
+        core = {
+            "candidate_share_pct": _optional_float_config(pool.get("share_pct")),
+            "nan_mode": mode, "max_nan_ratio": ratio,
+            "min_nan_allowed": _int_config(nan.get("min_nan_allowed"), 1),
+            "use_ceil": bool(nan.get("use_ceil", False)),
+            "wildcard_enabled": bool(wild.get("enabled", False)),
+            "wildcard_min_coverage_pct": _float_config(wild.get("min_coverage_vs_core_pct"), 60.0),
+            "wildcard_min_n": _int_config(wild.get("min_n_vs_core"), 50),
+            "canonical_dense_input": True, "preserve_zero_evidence": True,
+            "alias_index_override": {},
+        }
+        if mode == "dynamic":
+            dynamic = nan.get("dynamic") or {}
+            core["dynamic"] = {
+                "min_nan_ratio": _float_config(dynamic.get("min_nan_ratio"), ratio),
+                "max_nan_ratio": _float_config(dynamic.get("max_nan_ratio"), 0.50),
+                "step": _float_config(dynamic.get("step"), 0.05),
+                "target_share_pct": _float_config(dynamic.get("target_share_pct"), 80.0),
+                "min_axis_count": _optional_int_config(dynamic.get("min_axis_count", 40)),
+            }
+        capture["profile"]["effective_core"] = core
+        capture["profile"]["effective_output_profile"] = _output_profile(cfg)
+        from storage.pocket_provenance import canonical_bytes
+        return json.loads(canonical_bytes(capture))
+    except (ValueError, TypeError, KeyError) as exc:
+        return {"limitations": ["CONFIG_CAPTURE_" + type(exc).__name__]}
+
+
 def _run_tournament_api_acquisition_for_production(
     *,
     base: Path,
     cfg: dict[str, Any],
     paths: ProjectPaths,
     acquisition_started_at: datetime,
+    private_pocket_backup: Any | None = None,
+    backup_stage_options: dict | None = None,
 ) -> tuple[dict[str, pd.DataFrame], dict[str, Path], dict[str, Any], Expansion, str, list[Expansion]]:
     source_cfg = cfg.get("source") or {}
     api_cfg = source_cfg.get("tournament_api") or {}
@@ -641,6 +698,14 @@ def _run_tournament_api_acquisition_for_production(
     fmt = _api_format_from_config(cfg)
     set_mode, set_code = _api_set_params(cfg)
     eligibility = _api_eligibility_from_config(cfg)
+    effective_capture = None
+    if private_pocket_backup is not None:
+        capture_catalog_path = _resolve_base_path(
+            base, api_cfg.get("release_catalog"), "data/reference/pocket_releases.json"
+        )
+        effective_capture = _capture_pocket_profile(
+            cfg, base=base, catalog_path=capture_catalog_path, stages=backup_stage_options or {}
+        )
     resolved_scope = _api_resolved_scope_from_config(
         base=base,
         cfg=cfg,
@@ -683,6 +748,33 @@ def _run_tournament_api_acquisition_for_production(
         reuse_latest_raw=bool(api_cfg.get("reuse_latest_raw", True)),
     )
 
+    backup_receipt = None
+    if private_pocket_backup is not None:
+        # Validate canonical RAW before even writing acquisition CSVs.
+        from storage.pocket_backup import archive_pocket_run
+        after_acquisition = _capture_pocket_profile(
+            cfg, base=base, catalog_path=catalog_path, stages=backup_stage_options or {}
+        )
+        if after_acquisition != effective_capture:
+            effective_capture["limitations"] = sorted(set(effective_capture.get("limitations", []))
+                | {"EFFECTIVE_INPUT_CHANGED_DURING_ACQUISITION"})
+        backup_receipt = archive_pocket_run(
+            raw_store_root, api_result.manifest.run_id, private_pocket_backup,
+            effective_capture=effective_capture,
+        )
+        log.info(
+            "[POCKET_BACKUP] %s | run_id=%s | independent_backup_exit_code=%s | receipt=%s",
+            backup_receipt["status"], api_result.manifest.run_id,
+            backup_receipt["backup_exit_code"], backup_receipt.get("receipt_path"),
+        )
+        config_evidence = backup_receipt.get("config_evidence") or {}
+        if config_evidence.get("status") != "CAPTURED_PRE_CORE":
+            log.warning("[POCKET_BACKUP] configuration evidence %s for %s",
+                        config_evidence.get("status", "NOT_VERIFIED"), api_result.manifest.run_id)
+        if backup_receipt["status"] != "CLOUD_PENDING":
+            log.warning("[POCKET_BACKUP] archive-only retry required for %s | %s",
+                        api_result.manifest.run_id, backup_receipt.get("details"))
+
     bridged = bridge_tournament_api_frames(api_result.frames)
     scope = api_result.manifest.scope
     exp = Expansion(code=scope.set_code, name=scope.set_name, is_current=False, rotation=None)
@@ -722,6 +814,8 @@ def _run_tournament_api_acquisition_for_production(
         "deck_identity_map": identity_diag["mapping"],
         "duplicate_display_names": identity_diag["duplicate_display_names"],
     }
+    if backup_receipt is not None:
+        diagnostics["pocket_backup"] = backup_receipt
     return frames, outputs, diagnostics, exp, decks_url, catalog
 
 
@@ -2093,6 +2187,7 @@ def run_deck_ranking(
     heatmap_top_n: int = 10,
     configure_logs: bool = True,
     show_progress: bool = False,
+    private_pocket_backup: Any | None = None,
 ) -> DeckRankingResult:
     """Run the production ranking pipeline with one acquisition-source boundary.
 
@@ -2116,6 +2211,29 @@ def run_deck_ranking(
         cfg.setdefault("paths", {})["output_dir"] = str(output_dir)
 
     acquisition_source = _acquisition_source(cfg)
+    if private_pocket_backup is not None:
+        source_cfg = cfg.get("source") or {}
+        api_cfg = source_cfg.get("tournament_api") or {}
+        private_live = (
+            run_scrape
+            and acquisition_source == ACQUISITION_TOURNAMENT_API
+            and str(source_cfg.get("game") or "").upper() == "POCKET"
+            and str(api_cfg.get("execution_mode") or "live").lower() == "live"
+            and bool((cfg.get("publication") or {}).get("onedrive", {}).get("enabled"))
+        )
+        if not private_live:
+            raise ValueError(
+                "private Pocket RAW backup requires explicit Pocket canonical LIVE "
+                "acquisition and private local publication; never offline/shadow/TCG"
+            )
+    backup_stage_options = None
+    if private_pocket_backup is not None:
+        backup_stage_options = {
+            "run_scrape": bool(run_scrape),
+            "run_core": bool(run_scrape if run_core is None else run_core),
+            "run_mars": bool(run_mars), "run_heatmap": bool(run_heatmap),
+            "run_report": bool(run_report), "heatmap_top_n": heatmap_top_n,
+        }
     preserve_zero_evidence = False
     alias_index_override: dict[str, str] | None = None
     canonical_dense_input = False
@@ -2164,7 +2282,7 @@ def run_deck_ranking(
             acquisition_started_at=acquisition_started_at,
             live=run_scrape,
         )
-        exp, decks_url, catalog, _ = _api_catalog_context(
+        exp, decks_url, catalog, backup_catalog_path = _api_catalog_context(
             base=base,
             cfg=cfg,
             acquisition_started_at=acquisition_started_at,
@@ -2181,6 +2299,8 @@ def run_deck_ranking(
                     cfg=cfg,
                     paths=paths,
                     acquisition_started_at=acquisition_started_at,
+                    private_pocket_backup=private_pocket_backup,
+                    **({"backup_stage_options": backup_stage_options} if private_pocket_backup is not None else {}),
                 )
             )
             paths = init_paths(base, cfg, source_url=decks_url)
@@ -2277,6 +2397,19 @@ def run_deck_ranking(
     if run_mars and result.diagnostics["source_scope"][:1] == ["POCKET"]:
         from pipelines.pocket_qr import stage_for_result
         stage_for_result(result, base)
+
+    if private_pocket_backup is not None:
+        from storage.pocket_provenance import canonical_bytes, sha
+        evidence = (result.diagnostics.get("pocket_backup") or {}).get("config_evidence") or {}
+        original_capture_hash = evidence.get("capture_input_sha256")
+        final_capture = _capture_pocket_profile(
+            cfg, base=base, catalog_path=backup_catalog_path, stages=backup_stage_options or {}
+        )
+        check = ("NOT_VERIFIED" if not original_capture_hash else
+                 "MATCH" if sha(canonical_bytes(final_capture)) == original_capture_hash else "DRIFT")
+        result.diagnostics["pocket_config_runtime_check"] = check
+        if check != "MATCH":
+            log.warning("[POCKET_BACKUP] final configuration observation: %s", check)
 
     if result.frames or result.outputs:
         manifest_path = _write_run_manifest(result)
