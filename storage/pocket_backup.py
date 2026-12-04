@@ -107,6 +107,7 @@ def _receipt(
     file_count: int | None = None,
     total_bytes: int | None = None,
     details: str | None = None,
+    config_evidence: dict | None = None,
 ) -> dict[str, object]:
     record: dict[str, object] = {
         "schema_version": "pocket-backup-g1-v1",
@@ -126,6 +127,8 @@ def _receipt(
         "recovery": "Retry archive only from this original run_id; no new API acquisition.",
         "details": details,
     }
+    if config_evidence is not None:
+        record["config_evidence"] = dict(config_evidence)
     # Receipts are independent immutable local evidence, never a new RAW copy.
     _safe_path(settings.receipt_root)
     if not settings.receipt_root.is_dir() or "onedrive" in str(settings.receipt_root).casefold():
@@ -134,22 +137,118 @@ def _receipt(
     _safe_path(destination)
     destination.mkdir(parents=True, exist_ok=True)
     name = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%S%fZ") + "-" + uuid4().hex + ".json"
+    record["receipt_id"] = name
     with (destination / name).open("xb") as handle:
         raw = json.dumps(record, sort_keys=True, ensure_ascii=False, indent=2).encode("utf-8") + b"\n"
         handle.write(raw)
         handle.flush()
         os.fsync(handle.fileno())
+    if (destination / name).read_bytes() != raw:
+        raise OSError("backup receipt readback mismatch")
     record["receipt_path"] = str(destination / name)
+    record["receipt_sha256"] = _hex_digest(raw)
     return record
 
 
+def _json_object(value, label):
+    if not isinstance(value, dict):
+        raise ValueError(f"{label} must be a JSON object")
+    return value
+
+
+def _read_json_object(path, label):
+    def unique_pairs(pairs):
+        value = {}
+        for key, item in pairs:
+            if key in value:
+                raise ValueError(f"{label} duplicate JSON key")
+            value[key] = item
+        return value
+
+    def reject_constant(_):
+        raise ValueError(f"{label} non-standard JSON number")
+
+    return _json_object(json.loads(path.read_text(encoding="utf-8"),
+                                   object_pairs_hook=unique_pairs, parse_constant=reject_constant), label)
+
+
+def _typed_mapping(value, label, value_type):
+    _json_object(value, label)
+    if any(type(item) is not value_type for item in value.values()):
+        raise ValueError(f"{label} invalid nested value")
+    return value
+
+
+def _object_array(value, label):
+    if not isinstance(value, list) or any(not isinstance(item, dict) for item in value):
+        raise ValueError(f"{label} must be a JSON object array")
+    return value
+
+
+def _validate_ref_shapes(rows, label):
+    if not isinstance(rows, list):
+        raise ValueError(f"{label} must be a JSON array")
+    for row in rows:
+        _json_object(row, label + " entry")
+        for key in ("payload_type", "snapshot_id", "sha256", "relative_path", "fetched_at"):
+            if not isinstance(row.get(key), str) or not row[key]:
+                raise ValueError(f"{label} invalid {key}")
+        if row.get("tournament_id") is not None and not isinstance(row["tournament_id"], str):
+            raise ValueError(f"{label} invalid tournament_id")
+    return rows
+
+
 def _validate_pocket_live(root: Path, run_id: str) -> dict:
+    # Validate shapes before canonical code accesses nested objects. No broad
+    # AttributeError catch that could conceal unrelated implementation bugs.
+    run_id = _safe_run_id(run_id)
+    run_root = root / "runs" / run_id
+    original = _read_json_object(run_root / "manifest.json", "manifest")
+    for key in ("scope", "software", "raw", "selection", "normalized", "aggregation", "contracts"):
+        _json_object(original.get(key), "manifest." + key)
+    _validate_ref_shapes(original["raw"].get("snapshot_refs"), "manifest.raw.snapshot_refs")
+    ids = original["selection"].get("tournament_ids")
+    if not isinstance(ids, list) or any(not isinstance(item, str) or not item for item in ids):
+        raise ValueError("manifest.selection.tournament_ids invalid")
+    if type(original["selection"].get("included_count")) is not int:
+        raise ValueError("manifest.selection.included_count invalid")
+    if not isinstance(original["software"].get("git_revision"), str) or not original["software"]["git_revision"]:
+        raise ValueError("manifest.software.git_revision invalid")
+    for key in ("policy_id", "game", "set_code", "set_name", "start", "end", "catalog_version"):
+        if not isinstance(original["scope"].get(key), str) or not original["scope"][key]:
+            raise ValueError("manifest.scope." + key + " invalid")
+    if original["scope"].get("format") is not None and not isinstance(original["scope"]["format"], str):
+        raise ValueError("manifest.scope.format invalid")
+    for key in ("acquisition_started_at", "created_at"):
+        if not isinstance(original.get(key), str) or not original[key]:
+            raise ValueError("manifest." + key + " invalid")
+    for key, kind in (("row_counts", int), ("hashes", str), ("diagnostics", int)):
+        if key in original["normalized"]:
+            _typed_mapping(original["normalized"][key], "manifest.normalized." + key, kind)
+    if "pairing_exclusion_counts" in original["aggregation"]:
+        _typed_mapping(original["aggregation"]["pairing_exclusion_counts"], "manifest.aggregation.pairing_exclusion_counts", int)
+    if "deck_identity_diagnostics" in original["aggregation"]:
+        _json_object(original["aggregation"]["deck_identity_diagnostics"], "manifest.aggregation.deck_identity_diagnostics")
+    if "exclusion_counts" in original["selection"]:
+        _typed_mapping(original["selection"]["exclusion_counts"], "manifest.selection.exclusion_counts", int)
+    if "failures" in original["selection"] and not isinstance(original["selection"]["failures"], list):
+        raise ValueError("manifest.selection.failures must be an array")
+    _object_array(original.get("rate_limit_observations"), "manifest.rate_limit_observations")
+    for key in ("top_meta_decklist", "matchup_raw", "dense_score"):
+        contract = _json_object(original["contracts"].get(key), "manifest.contracts." + key)
+        if (not isinstance(contract.get("columns"), list)
+                or any(not isinstance(item, str) for item in contract["columns"])
+                or type(contract.get("row_count")) is not int
+                or not isinstance(contract.get("sha256"), str)):
+            raise ValueError("manifest.contracts." + key + " invalid fields")
     manifest = validate_local_run_evidence(root, run_id)
+    if original != manifest:
+        raise ValueError("original manifest changed during validation")
     if not run_id.startswith("limitless-api-live-") or manifest.get("scope", {}).get("game") != "POCKET":
         raise ValueError("Pocket backup requires original Pocket LIVE evidence")
-    run_root = root / "runs" / run_id
-    raw_refs = json.loads((run_root / "raw_refs.json").read_text(encoding="utf-8"))
-    diagnostics = json.loads((run_root / "diagnostics.json").read_text(encoding="utf-8"))
+    raw_refs = _read_json_object(run_root / "raw_refs.json", "raw_refs")
+    diagnostics = _read_json_object(run_root / "diagnostics.json", "diagnostics")
+    _validate_ref_shapes(raw_refs.get("raw_refs"), "raw_refs.raw_refs")
     refs = manifest["raw"]["snapshot_refs"]
     ids = manifest["selection"]["tournament_ids"]
     def ordered(rows):
@@ -158,10 +257,35 @@ def _validate_pocket_live(root: Path, run_id: str) -> dict:
             or raw_refs.get("tournament_ids") != ids or ordered(raw_refs["raw_refs"]) != ordered(refs)):
         raise ValueError("Pocket run raw_refs disagrees with acquisition manifest")
     if (diagnostics.get("run_id") != run_id or diagnostics.get("execution_mode") != "live"
+            or type(diagnostics.get("selected_tournament_count")) is not int
+            or type(diagnostics.get("raw_ref_count")) is not int
             or diagnostics.get("selected_tournament_count") != len(ids)
             or diagnostics.get("raw_ref_count") != len(refs)
             or diagnostics.get("catalog_version") != manifest["scope"]["catalog_version"]):
         raise ValueError("Pocket original LIVE diagnostics disagree with manifest")
+    # Diagnostic fields can vary by historical schema; validate known nested
+    # shapes when present, without introducing a new scientific gate.
+    for key in ("contract_hashes", "normalized_hashes"):
+        if key in diagnostics:
+            _typed_mapping(diagnostics[key], "diagnostics." + key, str)
+    for key in ("contract_row_counts", "normalized_row_counts", "normalization_diagnostics",
+                "pairing_diagnostics", "selection_exclusion_counts"):
+        if key in diagnostics:
+            _typed_mapping(diagnostics[key], "diagnostics." + key, int)
+    if "selected_tournament_ids" in diagnostics and diagnostics["selected_tournament_ids"] != ids:
+        raise ValueError("diagnostics.selected_tournament_ids disagrees with manifest")
+    if "classification_by_tournament" in diagnostics:
+        _object_array(diagnostics["classification_by_tournament"], "diagnostics.classification_by_tournament")
+    if "selection_failures" in diagnostics and not isinstance(diagnostics["selection_failures"], list):
+        raise ValueError("diagnostics.selection_failures must be an array")
+    if "deck_identity_diagnostics" in diagnostics:
+        identity = _json_object(diagnostics["deck_identity_diagnostics"], "diagnostics.deck_identity_diagnostics")
+        for key in ("label_resolution", "duplicate_display_names"):
+            if key in identity:
+                _json_object(identity[key], "diagnostics.deck_identity_diagnostics." + key)
+        for decks in (identity.get("duplicate_display_names") or {}).values():
+            if not isinstance(decks, list) or any(not isinstance(item, str) for item in decks):
+                raise ValueError("diagnostics duplicate_display_names invalid deck list")
     # Canonical validation already verifies every payload hash. Bind each
     # referenced metadata record to its immutable identity and payload hash.
     seen = set()
@@ -175,7 +299,7 @@ def _validate_pocket_live(root: Path, run_id: str) -> dict:
         _safe_path(parent)
         metadata_path = parent / "metadata.json"
         if metadata_path not in metadata_by_path:
-            metadata_by_path[metadata_path] = json.loads(metadata_path.read_text(encoding="utf-8"))
+            metadata_by_path[metadata_path] = _read_json_object(metadata_path, "snapshot metadata")
         meta = metadata_by_path[metadata_path]
         sid, kind, digest = ref["snapshot_id"], ref["payload_type"], ref["sha256"]
         if meta.get("schema_version") != "1" or meta.get("snapshot_id") != sid:
@@ -187,7 +311,9 @@ def _validate_pocket_live(root: Path, run_id: str) -> dict:
                 raise ValueError("RAW catalog metadata mismatch")
         else:
             tid = ref["tournament_id"]
-            hashes = meta.get("payload_hashes") or {}
+            hashes = _json_object(meta.get("payload_hashes"), "metadata.payload_hashes")
+            if set(hashes) != {"details", "standings", "pairings"} or any(not isinstance(v, str) for v in hashes.values()):
+                raise ValueError("metadata.payload_hashes invalid")
             descriptor = {"schema_version": "1", "tournament_id": tid, "payload_hashes": hashes}
             if (kind not in {"details", "standings", "pairings"} or not tid
                     or rel.as_posix() != f"tournaments/{tid}/snapshots/{sid}/{kind}.json"
@@ -201,6 +327,8 @@ def archive_pocket_run(
     raw_root: Path,
     run_id: str,
     settings: PocketBackupSettings,
+    *,
+    effective_capture: dict | None = None,
 ) -> dict[str, object]:
     """Fail closed on original RAW, but return independent ZIP/cloud failures.
 
@@ -216,7 +344,9 @@ def archive_pocket_run(
     original_hash = None
     try:
         original_hash = _file_sha256(source_path)
-        _validate_pocket_live(raw_root, run_id)
+        source_manifest = _validate_pocket_live(raw_root, run_id)
+        if _file_sha256(source_path) != original_hash:
+            raise ValueError("original manifest changed during validation")
     except (OSError, ValueError, KeyError, TypeError) as exc:
         # Receipt failure must not mask the authoritative RAW integrity problem.
         try:
@@ -228,6 +358,36 @@ def archive_pocket_run(
         raise PocketRawIntegrityError(
             f"original Pocket RAW integrity failed for {run_id}"
         ) from exc
+
+    from storage.pocket_provenance import (
+        canonical_bytes, prepare_binding, publish_binding, sha,
+    )
+    binding = None
+    config_evidence = None
+    # A standalone archive-only retry can recover a previously captured
+    # configuration; never infer or retrofit one for an historical RAW.
+    if effective_capture is not None or (settings.receipt_root / run_id / "effective-config-v1.json").exists():
+        config_evidence = {"status": "NOT_VERIFIED", "cloud_status": "NOT_VERIFIED",
+                           "sidecar_status": "NOT_PACKAGED"}
+        try:
+            binding = prepare_binding(raw_root, settings, run_id, source_manifest, original_hash, effective_capture)
+            if binding is None:
+                raise ValueError("original configuration evidence unavailable")
+            limitations = binding["effective_config"]["limitations"]
+            config_evidence.update(
+                status="INCOMPLETE" if limitations else "CAPTURED_PRE_CORE",
+                limitations=limitations,
+                effective_config_sha256=binding["effective_config_sha256"],
+                capture_input_sha256=binding["capture_input_sha256"],
+                local_binding_sha256=sha(canonical_bytes(binding)),
+                local_binding="effective-config-v1.json",
+                cloud_status="NOT_VERIFIED", sidecar_status="NOT_PACKAGED",
+            )
+        except (OSError, ValueError, KeyError, TypeError) as exc:
+            binding = None
+            config_evidence.update(status="HOLD" if isinstance(exc, ValueError) else "ERROR",
+                                   error_class=type(exc).__name__,
+                                   error_reason=getattr(exc, "reason", type(exc).__name__))
 
     try:
         _require_roots(raw_root, settings)
@@ -261,12 +421,22 @@ def archive_pocket_run(
                 raise PocketRawIntegrityError(
                     "original Pocket RAW changed during backup"
                 ) from integrity_exc
+            if binding is not None:
+                try:
+                    config_evidence.update(publish_binding(binding, archive.path, archive_sha))
+                    config_evidence.update(sidecar_status="PASS", cloud_status="PENDING")
+                except (OSError, ValueError) as exc:
+                    config_evidence.update(status="HOLD" if isinstance(exc, ValueError) else "ERROR",
+                                           error_class=type(exc).__name__,
+                                           error_reason=getattr(exc, "reason", type(exc).__name__),
+                                           cloud_status="NOT_VERIFIED", sidecar_status="ERROR")
             return _receipt(
                 settings, run_id=run_id, status="CLOUD_PENDING",
                 source_manifest_sha256=original_hash,
                 archive_sha256=archive_sha, archive_bytes=archive_size,
                 file_count=saved.file_count, total_bytes=saved.total_bytes,
                 details="LOCAL_BACKUP PASS; OneDrive cloud readback not performed",
+                config_evidence=config_evidence,
             )
     except PocketRawIntegrityError as exc:
         try:
@@ -301,6 +471,7 @@ def archive_pocket_run(
                 settings, run_id=run_id, status=status,
                 source_manifest_sha256=original_hash,
                 details=f"{type(exc).__name__}: {exc}",
+                config_evidence=config_evidence,
             )
         except (OSError, ValueError) as receipt_exc:
             return {
@@ -309,6 +480,7 @@ def archive_pocket_run(
                 "details": f"ZIP error {type(exc).__name__}: {exc}; receipt error: {receipt_exc}",
                 "source_manifest_sha256": original_hash,
                 "receipt_path": None,
+                "config_evidence": config_evidence,
                 "ranking_status": "NOT_EVALUATED_BY_BACKUP",
             }
 
@@ -525,6 +697,10 @@ def classify_cloud_readback(
               "metadata_verification": "NOT_VERIFIED",
               "downloaded_content_verification": "NOT_VERIFIED",
               "ranking_status": "NOT_EVALUATED_BY_BACKUP"}
+    if local_receipt.get("config_evidence") is not None:
+        result["config_cloud_status"] = "NOT_VERIFIED"
+        result["package_cloud_status"] = "NOT_VERIFIED"
+        result["verification_scope"] = "RAW_ZIP_ONLY"
     if not authenticated:
         return result
     def error():
