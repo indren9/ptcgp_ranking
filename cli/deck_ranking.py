@@ -79,7 +79,7 @@ def _run_command(args: argparse.Namespace) -> int:
         run_report=not args.skip_report,
         heatmap_top_n=args.heatmap_top_n,
         show_progress=args.progress,
-        private_pocket_backup=backup,
+        **({"private_pocket_backup": backup} if backup is not None else {}),
     )
     if backup is not None:
         receipt = result.diagnostics.get("pocket_backup", {})
