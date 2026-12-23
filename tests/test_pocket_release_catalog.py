@@ -41,6 +41,7 @@ EXPECTED_CODES = (
     "B4a",
     "B4b",
     "C1",
+    "C2",
 )
 
 
@@ -77,7 +78,7 @@ def test_reference_catalog_has_strict_utc_order_and_coherent_next_chain():
 
 def test_reference_catalog_snapshot_has_complete_provenance():
     payload = _raw_catalog()
-    assert payload["catalog_version"] == "pocket-releases-2026-11-19-v4"
+    assert payload["catalog_version"] == "pocket-releases-2026-12-23-v5"
     assert payload["source"] == "https://pocket.limitlesstcg.com/cards"
 
     for item in payload["releases"]:
@@ -170,6 +171,23 @@ def test_current_b4a_scope_uses_frozen_acquisition_started_at():
     scope = scope_for_release(release, acquisition_started_at=started)
     assert scope.start_datetime == datetime(2026, 8, 27, 1, 0, tzinfo=UTC)
     assert scope.end_datetime == started
+
+
+def test_c2_release_boundary_closes_c1_and_opens_c2():
+    catalog = _catalog()
+    boundary = datetime(2026, 12, 16, 1, 0, tzinfo=UTC)
+    before = resolve_release(
+        catalog, mode="auto", acquisition_started_at=boundary - timedelta(seconds=1)
+    )
+    at = resolve_release(catalog, mode="auto", acquisition_started_at=boundary)
+    assert before.code == "C1"
+    assert at.code == "C2"
+    started = boundary + timedelta(days=7)
+    c1 = resolve_release(catalog, mode="code", code="C1", acquisition_started_at=started)
+    assert scope_for_release(c1, acquisition_started_at=started).end_datetime == boundary
+    c2_scope = scope_for_release(at, acquisition_started_at=started)
+    assert c2_scope.start_datetime == boundary
+    assert c2_scope.end_datetime == started
 
 
 def test_current_flag_is_snapshot_informational_but_auto_is_time_based():
