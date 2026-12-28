@@ -41,9 +41,9 @@ changed. Retry from a valid run. No claim of atomic multi-file rollback is
 made. Use a single writer for a given Pocket scope. History is moved into
 decklists/qr_history, never deleted or published as CURRENT.
 
-The native card database is pinned to commit
-75dbced2cf909dd300134dbb23a031e22f3e8fe7 of
-flibustier/pokemon-tcg-pocket-database, with license and SHA-256 verification.
+The native card database is pinned to version 2.15.0 of the npm package
+`pokemon-tcg-pocket-database` (flibustier, `dist/cards.min.json`, includes C2),
+with license and SHA-256 verification.
 Update it separately when new cards appear; no runtime network refresh or
 guessing of card IDs or energies. Private manifests can contain tournament
 evidence and player IDs; do not include them in public publication.

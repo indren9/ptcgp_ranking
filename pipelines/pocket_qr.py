@@ -8,8 +8,8 @@ from .qr_candidate_validation import (QRGap, validate_decklist, validate_filenam
     LEGACY_FILENAME_POLICY, RANK_FILENAME_POLICY)
 from .qr_selection_r1 import extract, ratio, tie, canon, sha
 
-DB_COMMIT="75dbced2cf909dd300134dbb23a031e22f3e8fe7"
-DB_SHA="aa013af8e34ab472f4c2fba5d2e483ff911dd5cb4961422cbab24f34a9a8a362"
+DB_COMMIT="npm:pokemon-tcg-pocket-database@2.15.0"
+DB_SHA="68ea1c8797cc4fbf50a124f3cdc5d65e9d0a4d19e98d8400bbfcc1aa6dbc9392"
 PROTOTYPE_SHA="0303440b1b212b36ffd01ab1b1416277525b998d6072e43ff766f8513e7ef23e"
 ENERGY={k:i for i,k in enumerate("grass fire water lightning psychic fighting darkness metal".split(),1)}
 POLICY="SELECTION_R1"
