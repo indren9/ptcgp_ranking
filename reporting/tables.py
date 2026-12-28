@@ -38,7 +38,7 @@ def _numeric_series(frame: pd.DataFrame, candidates: Sequence[str]) -> pd.Series
     for col in candidates:
         if col in frame.columns:
             series = frame[col]
-            if series.dtype == object:
+            if not pd.api.types.is_numeric_dtype(series):
                 series = series.astype(str).str.replace("%", "", regex=False).str.replace(",", ".", regex=False)
             return pd.to_numeric(series, errors="coerce")
     return None
