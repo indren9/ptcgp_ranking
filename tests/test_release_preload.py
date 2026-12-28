@@ -6,6 +6,7 @@ import logging
 
 import pytest
 
+from acquisition.scope import EligibilityPolicy, ScopePolicy
 from cli import deck_ranking as cli
 from domain.expansions import Expansion
 from pipelines import deck_ranking as production
@@ -57,7 +58,7 @@ def _select(monkeypatch, tmp_path, *, started, listed=0, label="A1", minimum=15)
     cfg = _config(_catalog(tmp_path), tmp_path / "raw", minimum)
     monkeypatch.setattr(production, "ensure_catalog_fresh",
                         lambda *a, **k: [Expansion(code=label, name=label, is_current=True)])
-    monkeypatch.setattr(production, "_count_listed_tournaments", lambda *a, **k: listed)
+    monkeypatch.setattr(production, "_count_eligible_tournaments", lambda *a, **k: listed)
     prepared = production._prepare_live_catalog_context(
         base=tmp_path, cfg=cfg, paths=init_paths(tmp_path, cfg), acquisition_started_at=started)
     scope = production._api_resolved_scope_from_config(
@@ -115,16 +116,49 @@ def test_label_unknown_to_the_catalog_still_stops(monkeypatch, tmp_path):
         _select(monkeypatch, tmp_path, started=LAUNCH + timedelta(days=1), label="A3")
 
 
-def test_listed_count_is_limited_to_the_new_window(monkeypatch):
+def _count(monkeypatch, rows, minimum):
+    requested = []
+
     class Client:
         def __init__(self, **kwargs): pass
         def close(self): pass
         def list_tournaments(self, **kwargs):
-            dates = [LAUNCH - timedelta(hours=1), LAUNCH, LAUNCH + timedelta(hours=5)]
-            return [{"date": _z(d)} for d in dates] + [{"date": None}]
+            return [{"id": tid, "date": _z(date)} for tid, date, _ in rows]
+
+        def get_tournament_details(self, tid, **kwargs):
+            requested.append(tid)
+            date, fmt = next((d, f) for i, d, f in rows if i == tid)
+            return {"id": tid, "game": "POCKET", "format": fmt, "date": _z(date),
+                    "isPublic": True, "decklists": True}
 
     monkeypatch.setattr(production, "LimitlessTournamentApiClient", Client)
-    assert production._count_listed_tournaments({}, since=LAUNCH, until=LAUNCH + timedelta(days=1)) == 2
+    scope = ScopePolicy(
+        policy_id="t", game="POCKET", format="STANDARD", set_code="A2", set_name="New",
+        start_datetime=LAUNCH, end_datetime=LAUNCH + timedelta(days=1), catalog_version="t")
+    count = production._count_eligible_tournaments(
+        {}, eligibility=EligibilityPolicy(game="POCKET"), scope=scope, minimum=minimum)
+    return count, requested
+
+
+def test_count_uses_acquisition_eligibility_and_window(monkeypatch):
+    hour = timedelta(hours=1)
+    rows = [("future", LAUNCH + timedelta(days=3), "STANDARD"),
+            ("custom", LAUNCH + 3 * hour, "CUSTOM"),
+            ("ok", LAUNCH + 2 * hour, "STANDARD"),
+            ("unset", LAUNCH + hour, None),
+            ("before", LAUNCH - hour, "STANDARD")]
+    assert _count(monkeypatch, rows, 10) == (2, ["custom", "ok", "unset"])
+    assert _count(monkeypatch, rows, 1) == (1, ["custom", "ok"])
+
+
+def test_earlier_run_with_enough_tournaments_skips_the_count(monkeypatch, tmp_path):
+    run = tmp_path / "raw" / "runs" / "r2"
+    run.mkdir(parents=True)
+    (run / "manifest.json").write_text(json.dumps({
+        "scope": {"game": "POCKET", "set_code": "A2"}, "selection": {"included_count": 15},
+    }), encoding="utf-8")
+    _, scope = _select(monkeypatch, tmp_path, started=LAUNCH + timedelta(days=30), listed=0)
+    assert scope.set_code == "A2"
 
 
 def test_awaiting_data_exits_cleanly(monkeypatch, caplog):

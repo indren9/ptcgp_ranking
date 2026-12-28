@@ -7,9 +7,9 @@ source:
     # Tournament raw reuse is governed separately by the frozen 72h
     # stability horizon in the Tournament API acquisition pipeline.
     cache_ttl_min: 0
-    # Right after a release: below this many listed tournaments, keep completing
+    # Right after a release: below this many admissible tournaments, keep completing
     # the previous expansion instead (0 disables; maximum 50).
-    new_release_min_tournaments: 15
+    new_release_min_tournaments: 10
   format:
     mode: auto   # auto | code
     code: ""     # when mode=code, force the Limitless format, e.g. "standard"

@@ -17,6 +17,7 @@ import yaml
 
 from acquisition.production_bridge import bridge_tournament_api_frames, identity_mapping_diagnostics
 from acquisition.scope import EligibilityPolicy, ScopePolicy
+from acquisition.selection import select_tournaments
 from core.consolidate import apply_alias_and_aggregate, build_score_table_filtered, maxN_flat
 from core.matrices import build_matrices, n_dir_from_WL, topmeta_post_alias
 from core.nan_diagnostics import build_nan_diagnostics
@@ -28,7 +29,11 @@ from mars.pipeline import run_mars as run_mars_core
 from mars.report import write_mars_matchup_report
 from reporting.logs import configure_logging
 from reporting.plots import show_wr_heatmap
-from pipelines.limitless_api_acquisition import STABILITY_HORIZON_HOURS, run_limitless_api_acquisition
+from pipelines.limitless_api_acquisition import (
+    STABILITY_HORIZON_HOURS,
+    _selection_record,
+    run_limitless_api_acquisition,
+)
 from sources.limitless.client import make_session
 from sources.limitless.catalog_refresh import ensure_catalog_fresh
 from sources.limitless.constants import LIMITLESS_DECKS_URL
@@ -515,42 +520,67 @@ class AwaitingTournamentData(RuntimeError):
     """The new expansion has too few tournaments and the previous one is complete."""
 
 
-def _count_listed_tournaments(api_cfg: dict[str, Any], *, since: datetime, until: datetime) -> int:
-    """Count Pocket tournaments listed in [since, until), up to the newest 50."""
+def _count_eligible_tournaments(
+    api_cfg: dict[str, Any],
+    *,
+    eligibility: EligibilityPolicy,
+    scope: ScopePolicy,
+    minimum: int,
+) -> int:
+    """Count tournaments the acquisition would admit, stopping at ``minimum``."""
     client = LimitlessTournamentApiClient(
         min_request_interval_seconds=float(api_cfg.get("min_request_interval_seconds", 0.0)),
     )
+    count = 0
     try:
-        rows = client.list_tournaments(game="POCKET", page_size=50, max_pages=1, use_cache=False)
+        # Several pages, so CUSTOM or future-dated rows cannot hide admissible ones.
+        rows = client.list_tournaments(game=scope.game, page_size=50, max_pages=4, use_cache=False)
+        for tid, row in {str(row.get("id") or ""): row for row in rows}.items():
+            if count >= minimum:
+                break
+            try:
+                date = parse_utc_datetime(row.get("date"), field_name="tournament.date")
+            except (TypeError, ValueError):
+                continue
+            if not tid or not scope.start_datetime <= date < scope.end_datetime:
+                continue
+            try:
+                record = _selection_record(client.get_tournament_details(tid, use_cache=False))
+            except Exception as exc:  # unverifiable tournaments do not count
+                log.warning("NEW_RELEASE_DETAILS_UNAVAILABLE id=%s error_class=%s", tid, type(exc).__name__)
+                continue
+            count += bool(
+                select_tournaments([record], scope=scope, eligibility=eligibility).tournament_ids
+            )
     finally:
         client.close()
-    count = 0
-    for row in rows:
-        try:
-            date = parse_utc_datetime(row.get("date"), field_name="tournament.date")
-        except (TypeError, ValueError):
-            continue
-        count += since <= date < until
     return count
+
+
+def _run_manifests(raw_store_root: Path, *, code: str):
+    for path in (raw_store_root / "runs").glob("*/manifest.json"):
+        try:
+            manifest = json.loads(path.read_text(encoding="utf-8"))
+            scope = manifest["scope"]
+            if scope["game"] == "POCKET" and scope["set_code"] == code:
+                yield manifest
+        except (OSError, ValueError, KeyError, TypeError):
+            continue
 
 
 def _window_already_completed(raw_store_root: Path, *, code: str, boundary: datetime) -> bool:
     """True once a run of this set was acquired after its tournaments settled."""
     settled = boundary + timedelta(hours=STABILITY_HORIZON_HOURS)
-    for path in (raw_store_root / "runs").glob("*/manifest.json"):
+    for manifest in _run_manifests(raw_store_root, code=code):
         try:
-            manifest = json.loads(path.read_text(encoding="utf-8"))
-            scope = manifest["scope"]
             if (
-                scope["game"] == "POCKET"
-                and scope["set_code"] == code
-                and parse_utc_datetime(scope["end"], field_name="scope.end") == boundary
+                parse_utc_datetime(manifest["scope"]["end"], field_name="scope.end") == boundary
                 and parse_utc_datetime(
                     manifest["acquisition_started_at"], field_name="acquisition_started_at"
                 ) >= settled
             ):
                 return True
-        except (OSError, ValueError, KeyError, TypeError):
+        except (ValueError, KeyError, TypeError):
             continue
     return False
 
@@ -558,33 +588,48 @@ def _window_already_completed(raw_store_root: Path, *, code: str, boundary: date
 def _select_window_after_release(
     *,
     base: Path,
-    api_cfg: dict[str, Any],
+    cfg: dict[str, Any],
     catalog: ReleaseCatalog,
     release: ExpansionRelease,
     acquisition_started_at: datetime,
 ) -> ExpansionRelease:
     """Keep completing the previous window while the new one has too few tournaments."""
+    api_cfg = (cfg.get("source") or {}).get("tournament_api") or {}
     minimum = int(api_cfg.get("new_release_min_tournaments") or 0)
     if not 0 <= minimum <= 50:
         raise ValueError("new_release_min_tournaments must be between 0 and 50")
     index = catalog.releases.index(release)
     if not minimum or index == 0:
         return release
-    listed = _count_listed_tournaments(
-        api_cfg, since=release.release_datetime, until=acquisition_started_at
+    raw_root = _resolve_base_path(base, api_cfg.get("raw_store_root"), "data/raw/limitless_api")
+    # Once an earlier run already reached the minimum, no further requests are needed.
+    if any(
+        int((manifest.get("selection") or {}).get("included_count") or 0) >= minimum
+        for manifest in _run_manifests(raw_root, code=release.code)
+    ):
+        return release
+    admitted = _count_eligible_tournaments(
+        api_cfg,
+        eligibility=_api_eligibility_from_config(cfg) or EligibilityPolicy(game="POCKET"),
+        scope=scope_for_release(
+            release,
+            acquisition_started_at=acquisition_started_at,
+            game="POCKET",
+            format=_api_format_from_config(cfg),
+        ),
+        minimum=minimum,
     )
-    if listed >= minimum:
+    if admitted >= minimum:
         return release
     previous = catalog.releases[index - 1]
-    raw_root = _resolve_base_path(base, api_cfg.get("raw_store_root"), "data/raw/limitless_api")
     if _window_already_completed(raw_root, code=previous.code, boundary=release.release_datetime):
         raise AwaitingTournamentData(
-            f"{release.code} has {listed} of {minimum} tournaments and "
+            f"{release.code} has {admitted} of {minimum} tournaments and "
             f"{previous.code} is already complete"
         )
     log.warning(
-        "NEW_RELEASE_WAITING code=%s listed=%d minimum=%d completing_previous=%s",
-        release.code, listed, minimum, previous.code,
+        "NEW_RELEASE_WAITING code=%s admitted=%d minimum=%d completing_previous=%s",
+        release.code, admitted, minimum, previous.code,
     )
     return previous
 
@@ -654,7 +699,7 @@ def _prepare_live_catalog_context(
         )
     release = _select_window_after_release(
         base=base,
-        api_cfg=api_cfg,
+        cfg=cfg,
         catalog=canonical,
         release=release,
         acquisition_started_at=acquisition_started_at,
