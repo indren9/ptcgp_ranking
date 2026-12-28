@@ -6,7 +6,7 @@ on:
   workflow_dispatch:
 
 permissions:
-  contents: write
+  contents: read
 
 concurrency:
   group: update-public-expansion-catalog
@@ -14,10 +14,13 @@ concurrency:
 
 jobs:
   update:
+    if: github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
     steps:
       - name: Check out repository
         uses: actions/checkout@v6
+        with:
+          persist-credentials: false
 
       - name: Set up Python
         uses: actions/setup-python@v6
@@ -30,15 +33,35 @@ jobs:
       - name: Fetch and publish catalog
         run: python -m scripts.export_expansions_catalog
 
-      - name: Commit catalog changes
+      - name: Detect catalog change
+        id: diff
         shell: bash
         run: |
           if git diff --quiet -- public/expansions_pocket_standard.csv; then
             echo "Expansion catalog unchanged."
-            exit 0
+            echo "changed=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "changed=true" >> "$GITHUB_OUTPUT"
           fi
+
+      # main is protected: only the publisher App may push to it directly.
+      - name: Create publisher token
+        if: steps.diff.outputs.changed == 'true'
+        id: app-token
+        uses: actions/create-github-app-token@v3
+        with:
+          client-id: ${{ vars.MARS_PUBLISHER_CLIENT_ID }}
+          private-key: ${{ secrets.MARS_PUBLISHER_PRIVATE_KEY }}
+          permission-contents: write
+
+      - name: Commit catalog changes
+        if: steps.diff.outputs.changed == 'true'
+        shell: bash
+        env:
+          PUBLISHER_TOKEN: ${{ steps.app-token.outputs.token }}
+        run: |
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
           git add public/expansions_pocket_standard.csv
           git commit -m "chore(data): update Pocket expansion catalog"
-          git push
+          git push "https://x-access-token:${PUBLISHER_TOKEN}@github.com/${GITHUB_REPOSITORY}.git" HEAD:main

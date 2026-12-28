@@ -162,6 +162,36 @@ def test_workflow_has_no_push_trigger_loop():
     assert set(catalog["on"]) == {"schedule", "workflow_dispatch"}
 
 
+def test_catalog_publishes_to_protected_main_only_through_publisher_app():
+    catalog = yaml.load(
+        CATALOG_WORKFLOW.read_text(encoding="utf-8"),
+        Loader=yaml.BaseLoader,
+    )
+    assert catalog["permissions"] == {"contents": "read"}
+    job = catalog["jobs"]["update"]
+    assert job["if"] == "github.ref == 'refs/heads/main'"
+
+    steps = {step["name"]: step for step in job["steps"]}
+    checkout = steps["Check out repository"]
+    assert checkout["with"]["persist-credentials"] == "false"
+
+    token = steps["Create publisher token"]
+    assert token["uses"] == "actions/create-github-app-token@v3"
+    assert token["with"] == {
+        "client-id": "${{ vars.MARS_PUBLISHER_CLIENT_ID }}",
+        "private-key": "${{ secrets.MARS_PUBLISHER_PRIVATE_KEY }}",
+        "permission-contents": "write",
+    }
+
+    commit = steps["Commit catalog changes"]
+    changed = "steps.diff.outputs.changed == 'true'"
+    assert token["if"] == commit["if"] == changed
+    assert commit["env"]["PUBLISHER_TOKEN"] == (
+        "${{ steps.app-token.outputs.token }}"
+    )
+    assert "git add public/expansions_pocket_standard.csv\n" in commit["run"]
+
+
 def test_shadow_job_runs_real_d2b4_shadow_script():
     text = WORKFLOW.read_text(encoding="utf-8")
     assert "python -m scripts.d2b_shadow_rollover" in text
