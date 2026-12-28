@@ -170,9 +170,11 @@ def scope_for_release(
     started = require_utc(acquisition_started_at, field_name="acquisition_started_at")
     if started <= release.release_datetime:
         raise ValueError("acquisition_started_at must be after release_datetime")
-    end = release.next_release_datetime or started
-    if end > started:
-        raise ValueError("cannot acquire a completed release window before its next release boundary")
+    # A successor may be catalogued before it is released: until that instant
+    # this window is still open and ends at the acquisition start.
+    end = release.next_release_datetime
+    if end is None or end > started:
+        end = started
     return ScopePolicy(
         policy_id=policy_id,
         game=game,

@@ -2,7 +2,7 @@ from __future__ import annotations
 
 from copy import deepcopy
 from dataclasses import dataclass, field
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
 from urllib.parse import parse_qs, urlencode, urlparse, urlunparse
@@ -28,10 +28,11 @@ from mars.pipeline import run_mars as run_mars_core
 from mars.report import write_mars_matchup_report
 from reporting.logs import configure_logging
 from reporting.plots import show_wr_heatmap
-from pipelines.limitless_api_acquisition import run_limitless_api_acquisition
+from pipelines.limitless_api_acquisition import STABILITY_HORIZON_HOURS, run_limitless_api_acquisition
 from sources.limitless.client import make_session
 from sources.limitless.catalog_refresh import ensure_catalog_fresh
 from sources.limitless.constants import LIMITLESS_DECKS_URL
+from sources.limitless.tournament_api.client import LimitlessTournamentApiClient
 from sources.limitless.pages.decks import (
     filter_top_meta,
     parse_decklist_table,
@@ -40,6 +41,7 @@ from sources.limitless.pages.decks import (
     to_matchup_url,
 )
 from domain.expansions import Expansion, SET_CODE_RE
+from domain.releases import ExpansionRelease, ReleaseCatalog
 from sources.limitless.pages.sets import (
     build_decks_url_for_expansion,
     parse_expansions_from_html,
@@ -47,6 +49,7 @@ from sources.limitless.pages.sets import (
 )
 from sources.limitless.tournament_api.release_catalog import (
     load_release_catalog_snapshot,
+    parse_utc_datetime,
     resolve_release,
     scope_for_release,
 )
@@ -494,13 +497,96 @@ def _api_catalog_context(
     )
     game = str(source_cfg.get("game") or "POCKET").strip().upper()
     fmt = _api_format_from_config(cfg)
-    exp = Expansion(code=release.code, name=release.name, is_current=release.is_current, rotation=None)
+    # "Current" follows the release dates, not the catalog flag: the last entry
+    # may be a successor that is not released yet.
+    current_code = resolve_release(
+        release_catalog, mode="auto", acquisition_started_at=acquisition_started_at
+    ).code
+    exp = Expansion(code=release.code, name=release.name, is_current=release.code == current_code, rotation=None)
     scope_url = _api_scope_url(game=game, format=fmt, set_code=release.code)
     catalog = [
-        Expansion(code=item.code, name=item.name, is_current=item.is_current, rotation=None)
+        Expansion(code=item.code, name=item.name, is_current=item.code == current_code, rotation=None)
         for item in release_catalog.releases
     ]
     return exp, scope_url, catalog, catalog_path
+
+
+class AwaitingTournamentData(RuntimeError):
+    """The new expansion has too few tournaments and the previous one is complete."""
+
+
+def _count_listed_tournaments(api_cfg: dict[str, Any], *, since: datetime, until: datetime) -> int:
+    """Count Pocket tournaments listed in [since, until), up to the newest 50."""
+    client = LimitlessTournamentApiClient(
+        min_request_interval_seconds=float(api_cfg.get("min_request_interval_seconds", 0.0)),
+    )
+    try:
+        rows = client.list_tournaments(game="POCKET", page_size=50, max_pages=1, use_cache=False)
+    finally:
+        client.close()
+    count = 0
+    for row in rows:
+        try:
+            date = parse_utc_datetime(row.get("date"), field_name="tournament.date")
+        except (TypeError, ValueError):
+            continue
+        count += since <= date < until
+    return count
+
+
+def _window_already_completed(raw_store_root: Path, *, code: str, boundary: datetime) -> bool:
+    """True once a run of this set was acquired after its tournaments settled."""
+    settled = boundary + timedelta(hours=STABILITY_HORIZON_HOURS)
+    for path in (raw_store_root / "runs").glob("*/manifest.json"):
+        try:
+            manifest = json.loads(path.read_text(encoding="utf-8"))
+            scope = manifest["scope"]
+            if (
+                scope["game"] == "POCKET"
+                and scope["set_code"] == code
+                and parse_utc_datetime(scope["end"], field_name="scope.end") == boundary
+                and parse_utc_datetime(
+                    manifest["acquisition_started_at"], field_name="acquisition_started_at"
+                ) >= settled
+            ):
+                return True
+        except (OSError, ValueError, KeyError, TypeError):
+            continue
+    return False
+
+
+def _select_window_after_release(
+    *,
+    base: Path,
+    api_cfg: dict[str, Any],
+    catalog: ReleaseCatalog,
+    release: ExpansionRelease,
+    acquisition_started_at: datetime,
+) -> ExpansionRelease:
+    """Keep completing the previous window while the new one has too few tournaments."""
+    minimum = int(api_cfg.get("new_release_min_tournaments") or 0)
+    if not 0 <= minimum <= 50:
+        raise ValueError("new_release_min_tournaments must be between 0 and 50")
+    index = catalog.releases.index(release)
+    if not minimum or index == 0:
+        return release
+    listed = _count_listed_tournaments(
+        api_cfg, since=release.release_datetime, until=acquisition_started_at
+    )
+    if listed >= minimum:
+        return release
+    previous = catalog.releases[index - 1]
+    raw_root = _resolve_base_path(base, api_cfg.get("raw_store_root"), "data/raw/limitless_api")
+    if _window_already_completed(raw_root, code=previous.code, boundary=release.release_datetime):
+        raise AwaitingTournamentData(
+            f"{release.code} has {listed} of {minimum} tournaments and "
+            f"{previous.code} is already complete"
+        )
+    log.warning(
+        "NEW_RELEASE_WAITING code=%s listed=%d minimum=%d completing_previous=%s",
+        release.code, listed, minimum, previous.code,
+    )
+    return previous
 
 
 def _prepare_live_catalog_context(
@@ -535,7 +621,7 @@ def _prepare_live_catalog_context(
     )
     try:
         canonical = load_release_catalog_snapshot(catalog_path)
-        release = resolve_release(
+        listed = resolve_release(
             canonical,
             mode="code",
             code=current.code,
@@ -544,7 +630,7 @@ def _prepare_live_catalog_context(
         # Validate the exact existing window before allowing acquisition. A new
         # metadata code cannot create or extend an authoritative release window.
         scope_for_release(
-            release,
+            listed,
             acquisition_started_at=acquisition_started_at,
             game="POCKET",
             format=_api_format_from_config(cfg),
@@ -560,6 +646,19 @@ def _prepare_live_catalog_context(
             f"release window is unavailable in {catalog_path}. Automatic metadata "
             "refresh does not create release windows."
         ) from exc
+
+    release = resolve_release(canonical, mode="auto", acquisition_started_at=acquisition_started_at)
+    if listed.code != release.code:
+        log.warning(
+            "CATALOG_LABEL_LAG limitless_current=%s released=%s", listed.code, release.code
+        )
+    release = _select_window_after_release(
+        base=base,
+        api_cfg=api_cfg,
+        catalog=canonical,
+        release=release,
+        acquisition_started_at=acquisition_started_at,
+    )
 
     prepared = deepcopy(cfg)
     prepared_api = prepared.setdefault("source", {}).setdefault("tournament_api", {})
