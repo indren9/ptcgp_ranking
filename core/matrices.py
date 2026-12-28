@@ -35,7 +35,7 @@ def topmeta_post_alias(df_top_meta: pd.DataFrame, alias_index: dict) -> pd.DataF
             break
     if deck_col is None:
         # Fallback: first plausible object column.
-        cand = [c for c in df.columns if df[c].dtype == object]
+        cand = [c for c in df.columns if not pd.api.types.is_numeric_dtype(df[c])]
         if not cand:
             raise KeyError("Top-meta has no recognizable 'Deck' column.")
         deck_col = cand[0]
@@ -60,7 +60,7 @@ def topmeta_post_alias(df_top_meta: pd.DataFrame, alias_index: dict) -> pd.DataF
     df = df[[deck_col, share_col]].rename(columns={deck_col: "Deck_raw", share_col: "share_raw"})
     df["Deck_raw"] = df["Deck_raw"].astype(str).str.strip()
     raw = df["share_raw"]
-    if raw.dtype == object:
+    if not pd.api.types.is_numeric_dtype(raw):
         raw = raw.astype(str).str.replace("%", "", regex=False).str.replace(",", ".", regex=False).str.strip()
     sr = pd.to_numeric(raw, errors="coerce").fillna(0.0).astype(float)
 
