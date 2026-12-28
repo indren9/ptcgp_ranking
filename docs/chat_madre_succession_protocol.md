@@ -1,7 +1,7 @@
 # MARS — CHAT MADRE SUCCESSION PROTOCOL
 
 **Status:** OPERATIVE / APPROVED by Andrea — 2026-11-18 (effective upon merge to `main`)
-**Version:** v2 — approved 2026-11-18
+**Version:** v2 — approved 2026-11-18; aligned 2026-12-28 (authority source, dispatch setup, local work)
 **V1 archival copy:** [chat_madre_succession_protocol_v1.md](chat_madre_succession_protocol_v1.md)
 **Global protocol:** [Agent Operating Guide §1-bis](https://app.notion.com/p/4070b32ce54781f1aa75fe1ebf66a68c)
 
@@ -17,7 +17,8 @@ It does not create a new source of truth, decision register, issue register, art
 
 During succession, authority remains domain-specific:
 
-- current project state and scope → `docs/governance_current.md`;
+- project scope and protected rules → `docs/governance_current.md`;
+- current project state → the live sources it lists;
 - effective run parameters → selected YAML profile;
 - code, tests and current technical documentation → live GitHub repository;
 - task-specific FROZEN decisions/artifacts → their persistent references;
@@ -85,30 +86,22 @@ Selective fail-closed rule: absence of an optional handoff does not block indepe
 
 ## Mandatory setup recommendation for every new chat
 
-Whenever the Chat Madre opens or assigns a new operational chat, the dispatch must specify the **preferred setup**, **reason**, and **fallback Chat setup**. Chat is the default for bounded tasks; recommend Work only when multi-step execution materially helps and is actually available.
-
-Verify the models, modes and reasoning levels available in the current product interface before recommending any named option. Select the least intensive sufficient setup for the task; do not hard-code historical model labels or assume maximum reasoning is always needed.
+Every dispatch states the setup as required by the [Agent Operating Guide §1-bis](https://app.notion.com/p/4070b32ce54781f1aa75fe1ebf66a68c): model, minimum sufficient reasoning level, environment and tools, reason, and conditions for changing them. Verify what is actually available; do not hard-code model labels.
 
 The dispatch must also state scope, sources, permissions and exclusions, intended evidence, output, SESSION CLOSE and STOP. No new authority follows from a setup recommendation.
 
-## Desktop Commander discipline
+## Local work discipline
 
-Desktop Commander is for genuinely local work: repository/worktree operations, terminal execution,
-tests/builds, notebooks, local files, environments, schedulers, or desktop applications.
-
-When Desktop Commander is used, follow `DESKTOP_COMMANDER_PLAYBOOK_v02` and this minimum discipline:
+Applies to genuinely local work (repository/worktree operations, terminal execution, tests/builds, notebooks, local files, environments, schedulers, desktop applications), by the Chat Madre and every chat it dispatches. Tool choice follows §1-bis: native tools first, Desktop Commander as fallback. When Desktop Commander is used, follow `DESKTOP_COMMANDER_PLAYBOOK_v02`.
 
 1. `inspect → plan → act → verify`;
 2. identify the exact repository/worktree and branch before writes;
 3. prefer small reversible changes;
-4. for long processes: start once, retain the PID/process handle, and monitor that same process;
-5. use `read_process_output` / existing-session interaction instead of starting new shells to poll;
-6. do not use repeated `start_process + Start-Sleep` as a polling mechanism;
-7. after timeout/disconnection, verify whether the existing job is still active before relaunching it;
-8. verify final exit state, logs and produced artifacts; a printed `PASS` alone is not sufficient;
-9. avoid destructive Git operations and history rewriting unless Andrea explicitly authorizes them.
-
-Desktop Commander discipline applies to the Chat Madre and to every operational chat it dispatches.
+4. for long processes: start once, retain the process handle, and monitor that same process;
+5. read from the existing process or session instead of starting new shells to poll, including `start_process + Start-Sleep` loops;
+6. after timeout/disconnection, verify whether the existing job is still active before relaunching it;
+7. verify final exit state, logs and produced artifacts; a printed `PASS` alone is not sufficient;
+8. avoid destructive Git operations and history rewriting unless Andrea explicitly authorizes them.
 
 ## Minimum operational handoff format
 
@@ -122,7 +115,7 @@ If an optional Chat Madre succession handoff is prepared, also include:
 - `CURRENT POINTERS`: only the persistent sources needed to resume;
 - `ACTIVE LOCAL STATE`: branch/worktree/PID only when still relevant;
 - `PENDING ANDREA DECISION`: explicit, if any;
-- `RECOMMENDED SETUP`: preferred setup + reason + fallback.
+- `RECOMMENDED SETUP`: setup + reason + conditions for changing it.
 
 ## STOP conditions
 
