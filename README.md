@@ -62,24 +62,24 @@ metadata.
 
 ## See MARS in action
 
-### Latest completed Pocket meta: B4 — Ruler of the Skies
+### Latest completed Pocket meta: C1 — Dual Fusion
 
-`Pokémon TCG Pocket` `Standard` `41 decks` `24,483 decisive matches` `80.00–100.00% coverage`
+`Pokémon TCG Pocket` `Standard` `40 decks` `27,845 decisive matches` `84.62–100.00% coverage`
 
 ![Observed win-rate heatmap for the top 10 MARS decks](public/latest-meta/heatmap.png)
 
 | Rank | Deck | Score % | MAS % | LB % | BT % | Coverage % |
 | ---: | --- | ---: | ---: | ---: | ---: | ---: |
-| 1 | Hoopa ex Mega Absol ex | 97.00 | 54.42 | 52.45 | 78.13 | 100.00 |
-| 2 | Mega Sceptile ex Greninja | 90.72 | 52.67 | 49.94 | 72.58 | 100.00 |
-| 3 | Mega Altaria ex Espeon | 90.36 | 52.10 | 49.58 | 76.11 | 100.00 |
-| 4 | Mega Lucario ex Lucario | 89.66 | 51.62 | 49.97 | 67.50 | 100.00 |
-| 5 | Vespiquen ex Shuckle ex | 88.73 | 51.57 | 49.78 | 66.55 | 100.00 |
-| 6 | Mega Altaria ex Greninja | 88.47 | 53.15 | 48.02 | 90.70 | 92.50 |
-| 7 | Hoopa ex Mega Sableye ex | 85.06 | 53.19 | 49.23 | 61.38 | 100.00 |
-| 8 | Magnezone ex Magnezone | 81.10 | 51.48 | 48.03 | 66.87 | 100.00 |
-| 9 | Hoopa ex Greninja | 79.18 | 50.76 | 47.92 | 63.28 | 100.00 |
-| 10 | Suicune ex Baxcalibur | 79.13 | 50.35 | 47.84 | 64.20 | 100.00 |
+| 1 | Hoopa ex Mega Absol ex | 94.42 | 54.51 | 52.56 | 78.24 | 100.00 |
+| 2 | Mega Altaria ex Espeon | 93.82 | 54.20 | 52.13 | 79.97 | 100.00 |
+| 3 | Hoopa ex Mega Sableye ex | 92.71 | 55.51 | 51.73 | 78.72 | 100.00 |
+| 4 | Mega Altaria ex Greninja | 92.01 | 53.72 | 51.53 | 77.59 | 100.00 |
+| 5 | Suicune ex Baxcalibur | 90.36 | 53.14 | 51.18 | 74.29 | 100.00 |
+| 6 | Dedenne ex Indeedee ex | 88.81 | 53.35 | 49.77 | 86.07 | 100.00 |
+| 7 | Vespiquen ex Shuckle ex | 86.88 | 52.87 | 50.32 | 71.71 | 100.00 |
+| 8 | Magnezone Miraidon ex | 86.83 | 52.46 | 50.10 | 74.38 | 100.00 |
+| 9 | Miraidon ex Magnezone | 76.83 | 52.38 | 48.31 | 68.32 | 97.44 |
+| 10 | Entei ex Charizard | 75.84 | 51.73 | 48.35 | 65.45 | 97.44 |
 
 [Download the full ranking CSV](public/latest-meta/ranking.csv) · [Inspect the provenance manifest](public/latest-meta/manifest.json) · [Read the MARS methodology](MARS_explained.md)
 

@@ -1,17 +1,17 @@
 {
   "analysis": {
-    "candidate_pool_decks": 57,
-    "core_decks": 41,
+    "candidate_pool_decks": 49,
+    "core_decks": 40,
     "coverage_pct": {
       "max": 100.0,
-      "median": 97.5,
-      "min": 80.0
+      "median": 100.0,
+      "min": 84.6154
     },
-    "decisive_matches": 24483,
-    "deck_archetypes_in_source": 713,
-    "dropped_by_nan_filter": 16,
-    "post_filter_matchup_rows": 1550,
-    "top_meta_decks": 713
+    "decisive_matches": 27845,
+    "deck_archetypes_in_source": 702,
+    "dropped_by_nan_filter": 9,
+    "post_filter_matchup_rows": 1516,
+    "top_meta_decks": 702
   },
   "artifact": "latest-completed-meta",
   "configuration": {
@@ -89,12 +89,12 @@
       "mode": "fixed",
       "use_ceil": false
     },
-    "profile": "config/pocket.yaml",
-    "profile_sha256": "fe684a62451b763c6593febd48649ac84f72dc972928930dbeee8e4feb740178",
+    "profile": "production_pocket.yaml",
+    "profile_sha256": "7835f664aa93391d5655c8d36f5cdefffcf24f1bcb7dbbec454d4ffe1373de73",
     "runtime": {
-      "K_used": 3.968626966596886
+      "K_used": 4.031128874149275
     },
-    "source_revision": "981905e950f62fcb774695484df32dff01bdb1e0",
+    "source_revision": "8a8f885a1331754f34e9cfdaea790de09f2dee09",
     "top_meta": {
       "ensure_at_least": 1,
       "threshold_pct": 80.0
@@ -102,27 +102,27 @@
   },
   "format": "standard",
   "game": "POCKET",
-  "generated_at": "2026-09-03T10:31:54+00:00",
+  "generated_at": "2026-12-28T09:55:26+00:00",
   "inputs": {
     "acquisition_manifest": {
       "file": "manifest.json",
-      "run_id": "limitless-api-live-20260903T095913356833Z",
-      "sha256": "a16932540acaa7a33cf4c2dc5529c5c1b5fe9be451bfeb3be85b948936f830f3"
+      "run_id": "limitless-api-live-20261228T095527187443Z",
+      "sha256": "0befff99a9d53c6db65ea47cf9cf2809a583a0884ce2f0e34c0a3428e2eea905"
     },
     "matchup_aggregate": {
       "file": "matchup_raw_latest.csv",
-      "rows": 13470,
-      "sha256": "a2fdb97a9f1342703ee7e090fdd5b3271cca124152da240be630266662e2ca63"
+      "rows": 13760,
+      "sha256": "51ce63b50fff3ae85ec6a94b9b04b64c095369495d50590d312e78ffa48e1a39"
     },
     "source_ranking": {
       "file": "mars_ranking_latest.csv",
-      "rows": 41,
-      "sha256": "74e83ef1313e15e76589f651305bc4e358acb4d8a57c2d962fd92c16658935eb"
+      "rows": 40,
+      "sha256": "193382fe8135b37b0bace62080c03789b9fc7755f15b4b8a35dd2a40315f09e5"
     },
     "top_meta_aggregate": {
       "file": "top_meta_decklist_latest.csv",
-      "rows": 713,
-      "sha256": "52be55897a2e38a67692b0c05d5442622d273878136e2b487425f01637bbdd47"
+      "rows": 702,
+      "sha256": "94dcc06a1fcdd50793f3dd0111c10434551ea5e08cb0addd2439c0d8c06bf8f1"
     }
   },
   "limitations": [
@@ -140,7 +140,7 @@
     "heatmap": {
       "file": "heatmap.png",
       "orientation": "row deck versus column opponent",
-      "sha256": "72c6eb07475da8ce986e73b7e780da270334a422c0641eb0d2281a66968a1ffd",
+      "sha256": "b78547a4a874bdc225497107a58346ef7636ca680fb049ad7e6e6b27c32f2cb1",
       "top_n": 10
     },
     "ranking": {
@@ -159,27 +159,27 @@
       ],
       "file": "ranking.csv",
       "percent_precision_decimals": 4,
-      "rows": 41,
-      "sha256": "6369565e589e5e35ab007045f5e80e79cc50b55ff74b13bc7a8a8c7ed47291b3"
+      "rows": 40,
+      "sha256": "b392705e4b0786f42a6a63a2f0c6ab8fdf7aeaa147fe9426df4543d9c3958156"
     }
   },
   "provenance": {
     "public_deck_labels": "production_run_manifest.deck_identity_map",
     "ranking_heatmap_same_recomputed_core": true,
     "reproduced_with_current_code": true,
-    "source_ranking_max_abs_difference": 1.4210854715202004e-14
+    "source_ranking_max_abs_difference": 7.105427357601002e-14
   },
   "schema_version": 1,
   "set": {
-    "code": "B4",
-    "name": "Ruler of the Skies"
+    "code": "C1",
+    "name": "Dual Fusion"
   },
   "snapshot": {
-    "acquired_on": "2026-09-03",
+    "acquired_on": "2026-12-28",
     "collection_scope": "Canonical completed release-window tournament evidence acquired from the Limitless Tournament API.",
     "collection_window": {
-      "end": "2026-08-27T01:00:00Z",
-      "start": "2026-07-30T01:00:00Z"
+      "end": "2026-12-16T01:00:00Z",
+      "start": "2026-10-29T01:00:00Z"
     },
     "format": "standard",
     "game": {
@@ -187,8 +187,8 @@
       "name": "Pokémon TCG Pocket"
     },
     "set": {
-      "code": "B4",
-      "name": "Ruler of the Skies"
+      "code": "C1",
+      "name": "Dual Fusion"
     }
   },
   "source": {
@@ -196,20 +196,20 @@
     "affiliation": "This project is independent and is not affiliated with or endorsed by Limitless TCG.",
     "aggregation": "Only aggregate deck-archetype statistics are published.",
     "attribution": "Built from public tournament data provided by Limitless TCG.",
-    "browse_url": "https://play.limitlesstcg.com/decks?game=POCKET&format=standard&set=B4",
+    "browse_url": "https://play.limitlesstcg.com/decks?game=POCKET&format=standard&set=C1",
     "contains_personal_data": false,
     "data_license": "No data license is asserted by this repository.",
     "developer_documentation": "https://docs.limitlesstcg.com/developer",
     "provider": "Limitless TCG",
     "terms_of_service": "https://play.limitlesstcg.com/tos",
     "tournament_api": {
-      "acquisition_started_at": "2026-09-03T09:59:13.356833Z",
-      "catalog_version": "pocket-releases-2026-09-03-v3",
-      "comparable_matches": 24483,
-      "pairings": 28352,
-      "participants": 9828,
-      "run_id": "limitless-api-live-20260903T095913356833Z",
-      "selected_tournaments": 105,
+      "acquisition_started_at": "2026-12-28T09:55:27.186821Z",
+      "catalog_version": "pocket-releases-2026-12-23-v5",
+      "comparable_matches": 27845,
+      "pairings": 42517,
+      "participants": 14511,
+      "run_id": "limitless-api-live-20261228T095527187443Z",
+      "selected_tournaments": 144,
       "selection_failures": 0
     }
   }
