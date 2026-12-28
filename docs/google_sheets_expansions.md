@@ -20,8 +20,10 @@ To refresh the catalog manually, open the repository's **Actions** page, select
 **Update public expansion catalog**, choose **Run workflow**, and wait for the
 workflow to finish.
 
-The workflow needs **Settings > Actions > General > Workflow permissions > Read
-and write permissions** so it can commit a changed catalog.
+`main` is protected, so the workflow publishes a changed catalog with the same
+publisher GitHub App as the completed-meta rollover
+(`MARS_PUBLISHER_CLIENT_ID` and `MARS_PUBLISHER_PRIVATE_KEY`). The default
+workflow token is read-only, and the job runs only from `main`.
 
 To add another special reprint expansion, append a `code,name` row to
 `config/manual_expansions_pocket.csv` and commit it. If Limitless later exposes
