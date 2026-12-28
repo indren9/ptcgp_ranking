@@ -517,121 +517,28 @@ def _api_catalog_context(
 
 
 class AwaitingTournamentData(RuntimeError):
-    """The new expansion has too few tournaments and the previous one is complete."""
-
-
-def _count_eligible_tournaments(
-    api_cfg: dict[str, Any],
-    *,
-    eligibility: EligibilityPolicy,
-    scope: ScopePolicy,
-    minimum: int,
-) -> int:
-    """Count tournaments the acquisition would admit, stopping at ``minimum``."""
-    client = LimitlessTournamentApiClient(
-        min_request_interval_seconds=float(api_cfg.get("min_request_interval_seconds", 0.0)),
-    )
-    count = 0
-    try:
-        # Several pages, so CUSTOM or future-dated rows cannot hide admissible ones.
-        rows = client.list_tournaments(game=scope.game, page_size=50, max_pages=4, use_cache=False)
-        for tid, row in {str(row.get("id") or ""): row for row in rows}.items():
-            if count >= minimum:
-                break
-            try:
-                date = parse_utc_datetime(row.get("date"), field_name="tournament.date")
-            except (TypeError, ValueError):
-                continue
-            if not tid or not scope.start_datetime <= date < scope.end_datetime:
-                continue
-            try:
-                record = _selection_record(client.get_tournament_details(tid, use_cache=False))
-            except Exception as exc:  # unverifiable tournaments do not count
-                log.warning("NEW_RELEASE_DETAILS_UNAVAILABLE id=%s error_class=%s", tid, type(exc).__name__)
-                continue
-            count += bool(
-                select_tournaments([record], scope=scope, eligibility=eligibility).tournament_ids
-            )
-    finally:
-        client.close()
-    return count
-
-
-def _run_manifests(raw_store_root: Path, *, code: str):
-    for path in (raw_store_root / "runs").glob("*/manifest.json"):
-        try:
-            manifest = json.loads(path.read_text(encoding="utf-8"))
-            scope = manifest["scope"]
-            if scope["game"] == "POCKET" and scope["set_code"] == code:
-                yield manifest
-        except (OSError, ValueError, KeyError, TypeError):
-            continue
+    """The new expansion cannot be ranked yet and the previous one is complete."""
 
 
 def _window_already_completed(raw_store_root: Path, *, code: str, boundary: datetime) -> bool:
     """True once a run of this set was acquired after its tournaments settled."""
     settled = boundary + timedelta(hours=STABILITY_HORIZON_HOURS)
-    for manifest in _run_manifests(raw_store_root, code=code):
+    for path in (raw_store_root / "runs").glob("*/manifest.json"):
         try:
+            manifest = json.loads(path.read_text(encoding="utf-8"))
+            scope = manifest["scope"]
             if (
-                parse_utc_datetime(manifest["scope"]["end"], field_name="scope.end") == boundary
+                scope["game"] == "POCKET"
+                and scope["set_code"] == code
+                and parse_utc_datetime(scope["end"], field_name="scope.end") == boundary
                 and parse_utc_datetime(
                     manifest["acquisition_started_at"], field_name="acquisition_started_at"
                 ) >= settled
             ):
                 return True
-        except (ValueError, KeyError, TypeError):
+        except (OSError, ValueError, KeyError, TypeError):
             continue
     return False
-
-
-def _select_window_after_release(
-    *,
-    base: Path,
-    cfg: dict[str, Any],
-    catalog: ReleaseCatalog,
-    release: ExpansionRelease,
-    acquisition_started_at: datetime,
-) -> ExpansionRelease:
-    """Keep completing the previous window while the new one has too few tournaments."""
-    api_cfg = (cfg.get("source") or {}).get("tournament_api") or {}
-    minimum = int(api_cfg.get("new_release_min_tournaments") or 0)
-    if not 0 <= minimum <= 50:
-        raise ValueError("new_release_min_tournaments must be between 0 and 50")
-    index = catalog.releases.index(release)
-    if not minimum or index == 0:
-        return release
-    raw_root = _resolve_base_path(base, api_cfg.get("raw_store_root"), "data/raw/limitless_api")
-    # Once an earlier run already reached the minimum, no further requests are needed.
-    if any(
-        int((manifest.get("selection") or {}).get("included_count") or 0) >= minimum
-        for manifest in _run_manifests(raw_root, code=release.code)
-    ):
-        return release
-    admitted = _count_eligible_tournaments(
-        api_cfg,
-        eligibility=_api_eligibility_from_config(cfg) or EligibilityPolicy(game="POCKET"),
-        scope=scope_for_release(
-            release,
-            acquisition_started_at=acquisition_started_at,
-            game="POCKET",
-            format=_api_format_from_config(cfg),
-        ),
-        minimum=minimum,
-    )
-    if admitted >= minimum:
-        return release
-    previous = catalog.releases[index - 1]
-    if _window_already_completed(raw_root, code=previous.code, boundary=release.release_datetime):
-        raise AwaitingTournamentData(
-            f"{release.code} has {admitted} of {minimum} tournaments and "
-            f"{previous.code} is already complete"
-        )
-    log.warning(
-        "NEW_RELEASE_WAITING code=%s admitted=%d minimum=%d completing_previous=%s",
-        release.code, admitted, minimum, previous.code,
-    )
-    return previous
 
 
 def _prepare_live_catalog_context(
@@ -641,6 +548,7 @@ def _prepare_live_catalog_context(
     paths: ProjectPaths,
     acquisition_started_at: datetime,
     live: bool = True,
+    launch: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     """Pin Pocket live AUTO discovery to an existing canonical release window.
 
@@ -697,13 +605,16 @@ def _prepare_live_catalog_context(
         log.warning(
             "CATALOG_LABEL_LAG limitless_current=%s released=%s", listed.code, release.code
         )
-    release = _select_window_after_release(
-        base=base,
-        cfg=cfg,
-        catalog=canonical,
-        release=release,
-        acquisition_started_at=acquisition_started_at,
-    )
+    index = canonical.releases.index(release)
+    if launch is not None and index:
+        previous = canonical.releases[index - 1]
+        launch.update(
+            new=release,
+            previous=previous,
+            raw_root=_resolve_base_path(base, api_cfg.get("raw_store_root"), "data/raw/limitless_api"),
+        )
+        if launch.get("use_previous"):
+            release = previous
 
     prepared = deepcopy(cfg)
     prepared_api = prepared.setdefault("source", {}).setdefault("tournament_api", {})
@@ -2198,6 +2109,7 @@ def _save_heatmap_stage(
     ranking: pd.DataFrame | None,
     wr_matrix: pd.DataFrame | None,
     top_n: int = 10,
+    tournament_count: int | None = None,
 ) -> tuple[dict[str, pd.DataFrame], dict[str, Path], dict[str, Any]]:
     if ranking is None or ranking.empty:
         raise RuntimeError("Missing ranking: cannot generate heatmap.")
@@ -2215,7 +2127,8 @@ def _save_heatmap_stage(
         top_n=top_n,
         annot=True,
         fmt=".1f",
-        title=f"WR Heatmap - Top {top_n} (set {label})",
+        title=f"WR Heatmap - Top {top_n} (set {label})"
+        + ("" if tournament_count is None else f" - tornei: {tournament_count}"),
         save=False,
     )
 
@@ -2318,8 +2231,36 @@ def _write_report_stage(
     return {}, outputs, diagnostics
 
 
-def run_deck_ranking(
+def run_deck_ranking(**kwargs: Any) -> DeckRankingResult:
+    """Rank the released expansion; fall back only when its data cannot be ranked.
+
+    Right after a launch, Pocket AUTO keeps completing the previous window while
+    the new one raises ``InsufficientRankingDataError``. Any other error (network,
+    API, code) propagates unchanged.
+    """
+    launch: dict[str, Any] = {}
+    try:
+        return _run_deck_ranking(launch=launch, **kwargs)
+    except InsufficientRankingDataError as exc:
+        if not launch:
+            raise
+        new, previous = launch["new"], launch["previous"]
+        if _window_already_completed(
+            launch["raw_root"], code=previous.code, boundary=new.release_datetime
+        ):
+            raise AwaitingTournamentData(
+                f"{new.code} cannot be ranked yet and {previous.code} is already complete: {exc}"
+            ) from exc
+        log.warning(
+            "NEW_RELEASE_WAITING code=%s completing_previous=%s reason=%s",
+            new.code, previous.code, exc,
+        )
+    return _run_deck_ranking(launch={"use_previous": True}, **kwargs)
+
+
+def _run_deck_ranking(
     *,
+    launch: dict[str, Any],
     base_dir: str | Path | None = None,
     config_path: str | Path | None = None,
     output_dir: str | Path | None = None,
@@ -2425,6 +2366,7 @@ def run_deck_ranking(
             paths=paths,
             acquisition_started_at=acquisition_started_at,
             live=run_scrape,
+            launch=launch,
         )
         exp, decks_url, catalog, backup_catalog_path = _api_catalog_context(
             base=base,
@@ -2517,6 +2459,11 @@ def run_deck_ranking(
             ranking=result.frames.get("mars_ranking"),
             wr_matrix=result.frames.get("wr_matrix"),
             top_n=heatmap_top_n,
+            tournament_count=(
+                (result.diagnostics.get("tournament_api_diagnostics") or {}).get("selected_tournament_count")
+                if result.diagnostics["source_scope"][:1] == ["POCKET"]
+                else None
+            ),
         )
         result.frames.update(frames)
         result.outputs.update(outputs)

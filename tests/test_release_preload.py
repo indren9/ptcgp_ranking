@@ -6,11 +6,11 @@ import logging
 
 import pytest
 
-from acquisition.scope import EligibilityPolicy, ScopePolicy
 from cli import deck_ranking as cli
 from domain.expansions import Expansion
 from pipelines import deck_ranking as production
 from scripts.automatic_completed_meta_rollover import derive_release_window
+from sources.limitless.tournament_api.release_catalog import load_release_catalog_snapshot
 from storage.paths import init_paths
 
 LAUNCH = datetime(2026, 9, 10, 1, tzinfo=UTC)
@@ -40,13 +40,12 @@ def _catalog(tmp_path, launch=LAUNCH):
     return path
 
 
-def _config(catalog, raw, minimum=15):
+def _config(catalog, raw):
     return {
         "source": {
             "provider": "limitless", "game": "POCKET", "acquisition": "tournament_api",
             "format": {"mode": "code", "code": "standard"},
-            "tournament_api": {"release_catalog": str(catalog), "raw_store_root": str(raw),
-                               "new_release_min_tournaments": minimum},
+            "tournament_api": {"release_catalog": str(catalog), "raw_store_root": str(raw)},
         },
         "scraping": {"decks_url": "https://play.limitlesstcg.com/decks?game=POCKET&format=standard",
                      "set": {"mode": "auto", "code": ""}},
@@ -54,11 +53,10 @@ def _config(catalog, raw, minimum=15):
     }
 
 
-def _select(monkeypatch, tmp_path, *, started, listed=0, label="A1", minimum=15):
-    cfg = _config(_catalog(tmp_path), tmp_path / "raw", minimum)
+def _select(monkeypatch, tmp_path, *, started, label="A1"):
+    cfg = _config(_catalog(tmp_path), tmp_path / "raw")
     monkeypatch.setattr(production, "ensure_catalog_fresh",
                         lambda *a, **k: [Expansion(code=label, name=label, is_current=True)])
-    monkeypatch.setattr(production, "_count_eligible_tournaments", lambda *a, **k: listed)
     prepared = production._prepare_live_catalog_context(
         base=tmp_path, cfg=cfg, paths=init_paths(tmp_path, cfg), acquisition_started_at=started)
     scope = production._api_resolved_scope_from_config(
@@ -84,31 +82,12 @@ def test_catalogued_successor_does_not_block_before_launch(monkeypatch, tmp_path
     assert expansion.is_current
 
 
-def test_enough_tournaments_switch_even_if_the_label_lags(monkeypatch, tmp_path, caplog):
+def test_new_release_is_tried_from_launch_even_if_the_label_lags(monkeypatch, tmp_path, caplog):
     caplog.set_level(logging.WARNING, logger="ptcgp")
-    started = LAUNCH + timedelta(days=3)
-    _, scope = _select(monkeypatch, tmp_path, started=started, listed=15)
+    started = LAUNCH + timedelta(minutes=1)
+    _, scope = _select(monkeypatch, tmp_path, started=started)
     assert (scope.set_code, scope.start_datetime, scope.end_datetime) == ("A2", LAUNCH, started)
     assert "CATALOG_LABEL_LAG" in caplog.text
-
-
-@pytest.mark.parametrize("acquired", [None, LAUNCH + timedelta(hours=8)])
-def test_too_few_tournaments_complete_the_previous_window(monkeypatch, tmp_path, acquired):
-    if acquired:
-        _manifest(tmp_path, acquired)
-    _, scope = _select(monkeypatch, tmp_path, started=LAUNCH + timedelta(days=1), listed=3)
-    assert (scope.set_code, scope.end_datetime) == ("A1", LAUNCH)
-
-
-def test_complete_previous_window_means_awaiting_data(monkeypatch, tmp_path):
-    _manifest(tmp_path, LAUNCH + timedelta(hours=73))
-    with pytest.raises(production.AwaitingTournamentData):
-        _select(monkeypatch, tmp_path, started=LAUNCH + timedelta(days=4), listed=3)
-
-
-def test_zero_minimum_disables_the_wait(monkeypatch, tmp_path):
-    _, scope = _select(monkeypatch, tmp_path, started=LAUNCH + timedelta(days=1), minimum=0)
-    assert scope.set_code == "A2"
 
 
 def test_label_unknown_to_the_catalog_still_stops(monkeypatch, tmp_path):
@@ -116,49 +95,59 @@ def test_label_unknown_to_the_catalog_still_stops(monkeypatch, tmp_path):
         _select(monkeypatch, tmp_path, started=LAUNCH + timedelta(days=1), label="A3")
 
 
-def _count(monkeypatch, rows, minimum):
-    requested = []
+def _attempts(monkeypatch, tmp_path, error):
+    """Drive the public entry point with a stand-in pipeline that fails once."""
+    seen = []
+    catalog = load_release_catalog_snapshot(_catalog(tmp_path))
 
-    class Client:
-        def __init__(self, **kwargs): pass
-        def close(self): pass
-        def list_tournaments(self, **kwargs):
-            return [{"id": tid, "date": _z(date)} for tid, date, _ in rows]
+    def once(*, launch, **kwargs):
+        seen.append(dict(launch))
+        if not launch:
+            previous, new = catalog.releases
+            launch.update(new=new, previous=previous, raw_root=tmp_path / "raw")
+            raise error
+        return "previous ranking"
 
-        def get_tournament_details(self, tid, **kwargs):
-            requested.append(tid)
-            date, fmt = next((d, f) for i, d, f in rows if i == tid)
-            return {"id": tid, "game": "POCKET", "format": fmt, "date": _z(date),
-                    "isPublic": True, "decklists": True}
-
-    monkeypatch.setattr(production, "LimitlessTournamentApiClient", Client)
-    scope = ScopePolicy(
-        policy_id="t", game="POCKET", format="STANDARD", set_code="A2", set_name="New",
-        start_datetime=LAUNCH, end_datetime=LAUNCH + timedelta(days=1), catalog_version="t")
-    count = production._count_eligible_tournaments(
-        {}, eligibility=EligibilityPolicy(game="POCKET"), scope=scope, minimum=minimum)
-    return count, requested
+    monkeypatch.setattr(production, "_run_deck_ranking", once)
+    return seen
 
 
-def test_count_uses_acquisition_eligibility_and_window(monkeypatch):
-    hour = timedelta(hours=1)
-    rows = [("future", LAUNCH + timedelta(days=3), "STANDARD"),
-            ("custom", LAUNCH + 3 * hour, "CUSTOM"),
-            ("ok", LAUNCH + 2 * hour, "STANDARD"),
-            ("unset", LAUNCH + hour, None),
-            ("before", LAUNCH - hour, "STANDARD")]
-    assert _count(monkeypatch, rows, 10) == (2, ["custom", "ok", "unset"])
-    assert _count(monkeypatch, rows, 1) == (1, ["custom", "ok"])
+SPARSE = production.InsufficientRankingDataError("T0=0")
 
 
-def test_earlier_run_with_enough_tournaments_skips_the_count(monkeypatch, tmp_path):
-    run = tmp_path / "raw" / "runs" / "r2"
-    run.mkdir(parents=True)
-    (run / "manifest.json").write_text(json.dumps({
-        "scope": {"game": "POCKET", "set_code": "A2"}, "selection": {"included_count": 15},
-    }), encoding="utf-8")
-    _, scope = _select(monkeypatch, tmp_path, started=LAUNCH + timedelta(days=30), listed=0)
-    assert scope.set_code == "A2"
+@pytest.mark.parametrize("acquired", [None, LAUNCH + timedelta(hours=8)])
+def test_unrankable_new_release_completes_the_previous_window(monkeypatch, tmp_path, acquired):
+    if acquired:
+        _manifest(tmp_path, acquired)
+    seen = _attempts(monkeypatch, tmp_path, SPARSE)
+    assert production.run_deck_ranking() == "previous ranking"
+    assert seen == [{}, {"use_previous": True}]
+
+
+def test_complete_previous_window_means_awaiting_data(monkeypatch, tmp_path):
+    _manifest(tmp_path, LAUNCH + timedelta(hours=73))
+    _attempts(monkeypatch, tmp_path, SPARSE)
+    with pytest.raises(production.AwaitingTournamentData):
+        production.run_deck_ranking()
+
+
+@pytest.mark.parametrize("error", [ConnectionError("down"), ValueError("bug"), RuntimeError("api")])
+def test_real_failures_stay_failures(monkeypatch, tmp_path, error):
+    seen = _attempts(monkeypatch, tmp_path, error)
+    with pytest.raises(type(error)):
+        production.run_deck_ranking()
+    assert len(seen) == 1
+
+
+def test_previous_window_is_selected_on_the_retry(monkeypatch, tmp_path):
+    cfg = _config(_catalog(tmp_path), tmp_path / "raw")
+    monkeypatch.setattr(production, "ensure_catalog_fresh",
+                        lambda *a, **k: [Expansion(code="A2", name="A2", is_current=True)])
+    launch = {"use_previous": True}
+    prepared = production._prepare_live_catalog_context(
+        base=tmp_path, cfg=cfg, paths=init_paths(tmp_path, cfg),
+        acquisition_started_at=LAUNCH + timedelta(days=1), launch=launch)
+    assert production._api_set_params(prepared) == ("code", "A1")
 
 
 def test_awaiting_data_exits_cleanly(monkeypatch, caplog):

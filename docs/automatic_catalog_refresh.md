@@ -86,10 +86,12 @@ No Windows Scheduled Task was run and no canonical OneDrive artifacts were writt
 - A successor may be added to `data/reference/pocket_releases.json` before launch,
   with an official date approved by Andrea. It is appended with `is_current: true`
   and closes the previous entry. Selection follows the dates, not that flag.
-- After launch, fewer than `new_release_min_tournaments` admissible tournaments (same
-  filters as acquisition) keeps
-  completing the previous window, up to the launch instant. Once a run acquired at
-  least 72 hours after launch exists, the run ends with `ATTESA_DATI` and exit 0.
+- From the launch instant the new expansion is ranked, however few tournaments it
+  has. Only if its data cannot be ranked (`InsufficientRankingDataError`) does the
+  run complete the previous window, up to the launch instant. Once a run acquired
+  at least 72 hours after launch exists for it, the run ends with `ATTESA_DATI`
+  and exit 0. Network, API and code errors remain failures. The Pocket heatmap
+  title shows the number of tournaments.
 - A lagging Limitless label is logged (`CATALOG_LABEL_LAG`). A label missing from
   the catalog, or one not yet released, still stops the run.
 - Official postponement: change both boundaries (previous end and new start) and
