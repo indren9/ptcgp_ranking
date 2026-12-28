@@ -224,10 +224,17 @@ class S3ObjectStoreBackend:
         )
 
     def get_bytes(self, key: str) -> bytes:
-        response = self._client.get_object(
-            Bucket=self.config.bucket,
-            Key=_safe_key(key),
-        )
+        try:
+            response = self._client.get_object(
+                Bucket=self.config.bucket,
+                Key=_safe_key(key),
+            )
+        except Exception as exc:
+            # Same missing-object contract as LocalObjectStoreBackend.
+            code = str(getattr(exc, "response", {}).get("Error", {}).get("Code", ""))
+            if code == "NoSuchKey":
+                raise FileNotFoundError(key) from exc
+            raise
         return response["Body"].read()
 
     def head(self, key: str) -> ObjectInfo | None:

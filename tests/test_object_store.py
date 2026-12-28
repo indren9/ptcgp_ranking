@@ -8,6 +8,7 @@ import pytest
 
 from sources.limitless.tournament_api.object_store import (
     LocalObjectStoreBackend,
+    S3ObjectStoreBackend,
     S3ObjectStoreConfig,
     persist_canonical_raw_run,
     restore_canonical_raw_run,
@@ -267,3 +268,28 @@ def test_s3_backend_uses_standard_object_contract_without_vendor_assumptions():
     assert info is not None
     assert info.size == 3
     assert info.metadata["sha256"] == "x"
+
+
+@pytest.mark.parametrize(
+    ("code", "expected"),
+    [("NoSuchKey", FileNotFoundError), ("NoSuchBucket", RuntimeError), ("AccessDenied", RuntimeError)],
+)
+def test_s3_get_reports_only_a_missing_object_as_file_not_found(code, expected):
+    class ClientError(RuntimeError):
+        response = {"Error": {"Code": code}}
+
+    class FailingClient:
+        def get_object(self, **kwargs):
+            raise ClientError(code)
+
+    config = S3ObjectStoreConfig(
+        bucket="private-bucket",
+        endpoint="https://object.example.invalid",
+        region="eu-test-1",
+        access_key_id="hidden-access",
+        secret_access_key="hidden-secret",
+    )
+    backend = S3ObjectStoreBackend(config, client=FailingClient())
+
+    with pytest.raises(expected):
+        backend.get_bytes("limitless-api/v1/runs/absent/manifest.json")
