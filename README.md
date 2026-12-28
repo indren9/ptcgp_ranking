@@ -106,6 +106,10 @@ This snapshot demonstrates the supported TCG Live path end to end. It may be
 intentionally regenerated when useful, but it is **not** a continuously updated
 public meta service and carries no freshness SLA.
 
+The current snapshot (CRI, generated 2026-09-06) uses the earlier 00:00 UTC window
+`[2026-05-21, 2026-07-16)`; the official boundaries are at 17:00 UTC. It has not
+been regenerated (see [issue #36](https://github.com/indren9/ptcgp_ranking/issues/36)).
+
 ## Python support
 
 **Requires Python 3.14.**
