@@ -43,7 +43,7 @@ def _setup(tmp_path, monkeypatch):
     monkeypatch.setattr(completed, "_git_revision", lambda root: "fixture-revision")
     monkeypatch.setattr(daily, "_catalog_for_current", lambda repo, job, catalog, *a: (catalog, False))
 
-    def run(started):
+    def run(started, client=None):
         # The publisher re-reads the wall clock: keep it on the simulated day.
         class Clock(datetime):
             @classmethod
@@ -52,7 +52,7 @@ def _setup(tmp_path, monkeypatch):
         monkeypatch.setattr(layout, "datetime", Clock)
         return daily.run_daily(repo_root=repo, work_root=tmp_path / "work",
                                sandbox_root=tmp_path / "sandbox",
-                               acquisition_started_at=started, client=Client())
+                               acquisition_started_at=started, client=client or Client())
     return catalog, run, tmp_path / "sandbox/ranking"
 
 
@@ -124,3 +124,57 @@ def test_boundary_announced_while_a_successor_is_catalogued(tmp_path, monkeypatc
             check()
     else:
         assert check() == (catalog, False)
+
+
+class Released(Client):
+    """Client that has no tournament played in the new release yet."""
+    def __init__(self):
+        super().__init__()
+        del self.details["t-new"]
+
+
+def test_release_day_without_tournaments_waits(tmp_path, monkeypatch):
+    catalog, run, ranking = _setup(tmp_path, monkeypatch)
+    _catalog(catalog, "fixture-v2", ("S2", "New set", BOUNDARY))
+    run(FIRST)
+
+    report = run(SECOND, client=Released())
+
+    assert report["current"]["action"] == "NO_ELIGIBLE_DATA"
+    assert report["completed"]["action"] == "published_private"
+    assert latest_current(ranking)[1]["window"]["code"] == "S1"
+    assert daily.exit_code(report) == 0
+
+
+@pytest.mark.parametrize("failure", ["NO_ELIGIBLE_DATA", "INSUFFICIENT_RANKING_DATA"])
+def test_missing_data_after_a_first_ranking_is_an_error(tmp_path, monkeypatch, failure):
+    catalog, run, ranking = _setup(tmp_path, monkeypatch)
+    run(FIRST)
+    before = latest_current(ranking)[1]
+    client = Client()
+    if failure == "NO_ELIGIBLE_DATA":
+        client.details = {"t-old": client.details["t-old"]}
+    else:
+        def unrankable(**kwargs):
+            raise daily.InsufficientRankingDataError("fixture")
+        monkeypatch.setattr(daily, "run_deck_ranking", unrankable)
+        monkeypatch.setattr(completed, "run_deck_ranking", unrankable)
+
+    report = run(SECOND, client=client)
+
+    assert report["current"]["action"] == "HOLD_CURRENT_DATA"
+    assert report["current"]["staged"]["action"] == failure
+    assert latest_current(ranking)[1] == before
+    assert daily.exit_code(report) == 1
+
+
+def test_waiting_for_the_first_ranking_is_not_an_error(tmp_path, monkeypatch):
+    _, run, ranking = _setup(tmp_path, monkeypatch)
+    client = Client()
+    client.details = {"t-old": client.details["t-old"]}
+
+    report = run(FIRST, client=client)
+
+    assert report["current"]["action"] == "NO_ELIGIBLE_DATA"
+    assert latest_current(ranking) is None
+    assert daily.exit_code(report) == 0

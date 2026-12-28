@@ -484,10 +484,22 @@ def run_daily(*, repo_root, work_root, sandbox_root=None, seed_run=None,
                 private_client=client)
             current = _publish_staged(repo=repo, job=job / "current", raw=raw, backup=backup,
                 ranking=ranking, catalog=catalog, staged=known_stage, observer=observer)
+            # Waiting for data is allowed only until this release has its first ranking.
+            released = resolve_release(load_release_catalog_snapshot(catalog), mode="auto",
+                                       acquisition_started_at=started)
+            if (prior and prior[1]["window"]["code"] == released.code
+                    and current["action"] in {"NO_ELIGIBLE_DATA", "INSUFFICIENT_RANKING_DATA"}):
+                current = {"action":"HOLD_CURRENT_DATA", "staged":current}
         report = {"completed":completed, "current":current, "observer":observer,
                   "known_observation":known_stage, "started":_stamp(started)}
         (job / "daily-report.json").write_text(json.dumps(report, indent=2, ensure_ascii=False), encoding="utf-8")
         return report
+
+
+def exit_code(report):
+    held = (report.get("observer", {}).get("status") == "HOLD"
+            or report.get("current", {}).get("action") == "HOLD_CURRENT_DATA")
+    return 1 if held else 0
 
 
 def main():
@@ -509,7 +521,7 @@ def main():
         args.report.parent.mkdir(parents=True, exist_ok=True)
         args.report.write_text(json.dumps(report, indent=2, ensure_ascii=False), encoding="utf-8")
     print(json.dumps(report, indent=2, ensure_ascii=False))
-    return 1 if report.get("observer", {}).get("status") == "HOLD" else 0
+    return exit_code(report)
 
 
 if __name__ == "__main__":
