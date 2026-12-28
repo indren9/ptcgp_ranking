@@ -467,6 +467,20 @@ production boundary:
 
 Do not derive a TCG Live date from a physical release-date offset.
 
+### Release catalogued before its launch
+
+An approved successor may be added to the catalog before its official date.
+Until then the previous window stays open: the daily job keeps publishing it as
+CURRENT and the completed set does not change. At the official time the same
+job switches to the new release, without another catalog edit.
+
+A new `catalog_version` alone does not break the private lineage: CURRENT is
+still identified by code, name and start, and a completed set by code, name,
+start and end. Any change to those values still stops for review.
+
+Add the official announcement to `candidate_provenance.evidence` together with
+the entry, so the daily observer can report a later change of date.
+
 After validation, refreshing `public/tcg-live/latest-meta/` is an intentional
 product decision, not an automatic service obligation.
 

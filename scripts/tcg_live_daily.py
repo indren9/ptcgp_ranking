@@ -139,7 +139,8 @@ def _catalog_for_current(repo, work, catalog, started, observer_report, cards_ht
     report = json.loads(Path(observer_report).read_text(encoding="utf-8"))
     candidates = _matching_candidates(report, Path(observer_report))
     base = load_release_catalog_snapshot(catalog)
-    last = base.releases[-1]
+    # Compare with the released window, not with a successor catalogued ahead.
+    released = resolve_release(base, mode="auto", acquisition_started_at=started)
     # A revised accepted boundary is not a new expansion.
     catalog_document = json.loads(Path(catalog).read_text(encoding="utf-8"))
     mapped = {row.code: row for row in base.releases}
@@ -161,7 +162,7 @@ def _catalog_for_current(repo, work, catalog, started, observer_report, cards_ht
             if c.get("state") == "QUARANTINED" or not historical_outside_catalog(c, base.releases[0].release_datetime):
                 raise ProvisionalGateError("unresolved official expansion evidence; review required")
         ts = c.get("accepted_exact_timestamp")
-        if c.get("state") == "MACHINE_VERIFIED" and ts and _utc(ts) > last.release_datetime:
+        if c.get("state") == "MACHINE_VERIFIED" and ts and _utc(ts) > released.release_datetime:
             future.append(_utc(ts))
     if not future or min(future) > started:
         return catalog, False
@@ -209,7 +210,9 @@ def run_current(*, repo, job, raw, backup, ranking, catalog, started,
     scope = scope_for_release(release, acquisition_started_at=started, game="PTCG",
                               format="STANDARD", policy_id=api["scope_policy_id"])
     window = {**window_dict(release), "end": _stamp(scope.end_datetime)}
-    if not provisional and (release.code.startswith("TMP-") or release.next_release_datetime is not None):
+    # A successor may be catalogued before its release: the window stays open until then.
+    closed = release.next_release_datetime is not None and release.next_release_datetime <= started
+    if not provisional and (release.code.startswith("TMP-") or closed):
         raise ValueError("CURRENT must be an open canonical window")
     acquisition = raw / "acquisition"
     _safe_path(acquisition)
@@ -358,8 +361,7 @@ def _validate_transition(prior, catalog, started):
     loaded = load_release_catalog_snapshot(catalog)
     current = resolve_release(loaded, mode="auto", acquisition_started_at=started)
     if current.code == old["code"]:
-        if (_stamp(current.release_datetime) != old["start"]
-                or current.name != old["name"] or current.catalog_version != old["catalog_version"]):
+        if _stamp(current.release_datetime) != old["start"] or current.name != old["name"]:
             raise ValueError("CURRENT lineage changed; review required")
         if started <= _utc(old["end"]):
             raise ValueError("CURRENT observation would regress")

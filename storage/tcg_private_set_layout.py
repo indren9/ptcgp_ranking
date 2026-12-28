@@ -210,7 +210,8 @@ def plan_set_publication(
         return {**source, "action": "publish_required", "reason": "no_private_snapshot",
                 "set_layout_precondition": guard}
     old = _window_from_manifest(old_manifest)
-    if all(str(old[k]) == str(wanted[k]) for k in old):
+    # A new catalog version that leaves this window unchanged is not a new set.
+    if all(str(old[k]) == str(wanted[k]) for k in ("code", "name", "start", "end")):
         return {**source, "action": "noop", "reason": "verified_private_snapshot_already_current"}
     if str(old["code"]).casefold() == str(wanted["code"]).casefold():
         raise LayoutError("same completed code has changed lineage")

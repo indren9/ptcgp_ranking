@@ -130,7 +130,7 @@ def publish_current(*, root, bundle_dir, window, run_id, evidence, failure_injec
             raise ValueError("CURRENT time would regress or repeat")
         if _utc(window["start"]) < _utc(old["start"]):
             raise ValueError("CURRENT start would regress")
-        if old["code"] == window["code"] and any(old[k] != window[k] for k in ("name", "start", "catalog_version")):
+        if old["code"] == window["code"] and any(old[k] != window[k] for k in ("name", "start")):
             raise ValueError("CURRENT same-code lineage changed")
         if old["code"] != window["code"] and _utc(window["start"]) < _utc(old["end"]):
             raise ValueError("CURRENT rollover overlaps previous observation")
