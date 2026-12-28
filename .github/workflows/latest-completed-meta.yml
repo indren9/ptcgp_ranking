@@ -59,19 +59,12 @@ jobs:
     permissions:
       contents: read
     steps:
-      - name: Create publisher token
-        id: app-token
-        uses: actions/create-github-app-token@v3
-        with:
-          client-id: ${{ vars.MARS_PUBLISHER_CLIENT_ID }}
-          private-key: ${{ secrets.MARS_PUBLISHER_PRIVATE_KEY }}
-
       - name: Check out current main
         uses: actions/checkout@v6
         with:
           ref: main
           fetch-depth: 0
-          token: ${{ steps.app-token.outputs.token }}
+          persist-credentials: false
 
       - name: Capture publication base
         id: base
@@ -177,11 +170,24 @@ jobs:
             exit 1
           fi
 
+      # App tokens expire after one hour and the rollover can take most of it,
+      # so the token is created only when the publication is ready to push.
+      - name: Create publisher token
+        if: steps.diff.outputs.changed == 'true'
+        id: app-token
+        uses: actions/create-github-app-token@v3
+        with:
+          client-id: ${{ vars.MARS_PUBLISHER_CLIENT_ID }}
+          private-key: ${{ secrets.MARS_PUBLISHER_PRIVATE_KEY }}
+          permission-contents: write
+
       - name: Commit and push one atomic publication
         if: steps.diff.outputs.changed == 'true'
         shell: bash
+        env:
+          PUBLISHER_TOKEN: ${{ steps.app-token.outputs.token }}
         run: |
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
           git commit -m "chore(publication): roll latest completed Pocket meta"
-          git push origin HEAD:main
+          git push "https://x-access-token:${PUBLISHER_TOKEN}@github.com/${GITHUB_REPOSITORY}.git" HEAD:main

@@ -74,7 +74,8 @@ def test_production_checkout_is_main_and_captures_base_sha():
     )
     assert checkout["with"]["ref"] == "main"
     assert checkout["with"]["fetch-depth"] == "0"
-    assert checkout["with"]["token"] == "${{ steps.app-token.outputs.token }}"
+    assert checkout["with"]["persist-credentials"] == "false"
+    assert "token" not in checkout["with"]
     app_token = next(
         step for step in production
         if step.get("name") == "Create publisher token"
@@ -89,6 +90,23 @@ def test_production_checkout_is_main_and_captures_base_sha():
     )
     text = WORKFLOW.read_text(encoding="utf-8")
     assert "git rev-parse HEAD" in text
+
+
+def test_publisher_token_is_created_right_before_the_push():
+    steps = _workflow()["jobs"]["production"]["steps"]
+    names = [step["name"] for step in steps]
+    # Installation tokens last one hour, less than a slow rollover may need.
+    assert names[-2:] == [
+        "Create publisher token",
+        "Commit and push one atomic publication",
+    ]
+    token, push = steps[-2], steps[-1]
+    changed = "steps.diff.outputs.changed == 'true'"
+    assert token["if"] == push["if"] == changed
+    assert token["with"]["permission-contents"] == "write"
+    assert push["env"]["PUBLISHER_TOKEN"] == (
+        "${{ steps.app-token.outputs.token }}"
+    )
 
 
 def test_workflow_has_exact_publication_allowlist():
