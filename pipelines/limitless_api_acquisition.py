@@ -374,8 +374,8 @@ def _import_settled_details(raw_store: ImmutableRawStore) -> None:
                 continue
             if tid not in found or observed > found[tid][0]:
                 found[tid] = (observed, details)
-    for tid, (_, details) in found.items():
-        raw_store.save_settled_details(tid, details)
+    for tid, (observed, details) in found.items():
+        raw_store.save_settled_details(tid, details, observed_at=observed)
     _atomic_write_json(marker, {"imported_tournaments": len(found)})
 
 
@@ -425,6 +425,7 @@ def _acquire_selected_snapshot(
     client: LimitlessTournamentApiClient,
     fetched_at: datetime,
     reuse_latest_raw: bool,
+    details_fetched_at: datetime | None = None,
 ) -> TournamentRawSnapshot:
     # Compatibility parameter only. LIVE freshness is decided by the
     # HTTP cache policy; prior raw content must never authorize skipping
@@ -448,6 +449,7 @@ def _acquire_selected_snapshot(
         standings=standings,
         pairings=pairings,
         fetched_at=fetched_at,
+        details_fetched_at=details_fetched_at,
     )
 
 def _load_raw_ref(raw_store: ImmutableRawStore, ref: RawPayloadRef) -> Any:
@@ -952,7 +954,7 @@ def _live_run(
     stability_action_by_id: dict[str, str] = {}
     stable_snapshot_by_id: dict[str, TournamentRawSnapshot] = {}
     _import_settled_details(raw_store)
-    excluded_reused = 0
+    reused_details_at: dict[str, datetime] = {}
 
     for tid in candidate_ids:
         discovery_row = discovery_by_id[tid]
@@ -986,19 +988,14 @@ def _live_run(
             stable_snapshot_by_id[tid] = snapshot
             continue
 
-        # Settled tournament without raw: reuse its details only while today's
-        # scope and eligibility still leave it out and the listing agrees.
+        # Settled tournament without raw: its details are already known unless
+        # the listing changed. Scope and eligibility are still applied below.
         settled = age_hours is not None and age_hours >= STABILITY_HORIZON_HOURS
         known = raw_store.load_settled_details(tid) if action == "new" and settled else None
-        if (
-            known is not None
-            and all(known.get(k) == discovery_row.get(k) for k in ("game", "format", "date"))
-            and not select_tournaments(
-                [_selection_record(known)], scope=scope, eligibility=eligibility
-            ).tournament_ids
+        if known is not None and all(
+            known[0].get(k) == discovery_row.get(k) for k in ("game", "format", "date")
         ):
-            details_by_id[tid] = known
-            excluded_reused += 1
+            details_by_id[tid], reused_details_at[tid] = known
             continue
 
         try:
@@ -1008,7 +1005,7 @@ def _live_run(
                 use_cache=True,
             )
             if settled:
-                raw_store.save_settled_details(tid, details_by_id[tid])
+                raw_store.save_settled_details(tid, details_by_id[tid], observed_at=now_fn())
         except Exception as exc:
             failures[tid] = f"{type(exc).__name__}: {exc}"
 
@@ -1092,6 +1089,7 @@ def _live_run(
                 client=client,
                 fetched_at=now_fn(),
                 reuse_latest_raw=reuse_latest_raw,
+                details_fetched_at=reused_details_at.get(tid),
             )
 
         if (
@@ -1186,7 +1184,7 @@ def _live_run(
         "selection_failures": list(selection.failures),
         "raw_ref_count": len(raw_refs_tuple),
         "reused_tournament_snapshots": reused_snapshot_count,
-        "excluded_details_reused": excluded_reused,
+        "settled_details_reused": len(reused_details_at),
         "effective_cache_ttl_min": float(cache_ttl_min),
         "stability_horizon_hours": STABILITY_HORIZON_HOURS,
         "tournaments_discovered": len(discovery),

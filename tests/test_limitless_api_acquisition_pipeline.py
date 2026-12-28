@@ -407,7 +407,7 @@ def test_live_reuses_stable_raw_without_tournament_payload_calls(tmp_path):
     # Excluded candidates past 72h keep their observed details: eligibility is
     # evaluated again from them, with no new request.
     assert payload_calls == []
-    assert second.diagnostics["excluded_details_reused"] == 3
+    assert second.diagnostics["settled_details_reused"] == 3
     assert second.manifest.selection == first.manifest.selection
 
     assert second.diagnostics["stability_horizon_hours"] == 72.0

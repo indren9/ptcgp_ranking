@@ -3,6 +3,8 @@ from __future__ import annotations
 
 from datetime import timedelta
 
+import pytest
+
 from pipelines.limitless_api_acquisition import run_limitless_api_acquisition
 from sources.limitless.tournament_api.client import LimitlessTournamentApiClient
 from tests.test_b11_rf1_live_freshness import (
@@ -45,7 +47,7 @@ def test_second_run_requests_nothing_that_is_settled(tmp_path):
     second = _run(tmp_path, again, "two", at=RUN_AT + timedelta(days=1))
 
     assert _requests(again) == []
-    assert second.diagnostics["excluded_details_reused"] == 2
+    assert second.diagnostics["settled_details_reused"] == 2
     assert second.manifest.selection == first.manifest.selection
     assert second.diagnostics["contract_hashes"] == first.diagnostics["contract_hashes"]
 
@@ -94,6 +96,63 @@ def test_cached_details_are_judged_by_current_criteria(tmp_path):
 
     assert "open" in result.manifest.selection.tournament_ids
     assert ("standings", "open") in _requests(client)
+
+
+class _Killed(BaseException):
+    """The process dies: nothing in the pipeline may swallow it."""
+
+
+@pytest.mark.parametrize("kind, at_call", [("details", 3), ("pairings", 2), ("standings", 3)])
+def test_resume_after_interruption_repeats_only_what_was_in_flight(tmp_path, kind, at_call):
+    ids = ("a", "b", "c", "d")
+
+    def client():
+        return StabilityClient(
+            [_discovery_row(t, OLD) for t in ids],
+            details={t: _details(t, OLD) for t in ids},
+            standings={t: _standings(t) for t in ids},
+            pairings={t: _pairings(t) for t in ids},
+        )
+
+    first = client()
+    real = getattr(first, f"get_tournament_{kind}")
+    seen = []
+
+    def dying(tid, **kwargs):
+        seen.append(tid)
+        if len(seen) == at_call:
+            raise _Killed
+        return real(tid, **kwargs)
+
+    setattr(first, f"get_tournament_{kind}", dying)
+    with pytest.raises(_Killed):
+        _run(tmp_path / "store", first, "interrupted")
+    done = set(_requests(first))
+
+    again = client()
+    resumed = _run(tmp_path / "store", again, "resumed")
+    repeated = done & set(_requests(again))
+
+    # Standings and pairings are stored together: only the tournament that was
+    # in flight between the two is read twice.
+    assert repeated == ({("standings", "b")} if kind == "pairings" else set())
+    clean = _run(tmp_path / "clean", client(), "clean")
+    assert resumed.manifest.selection == clean.manifest.selection
+    assert resumed.diagnostics["contract_hashes"] == clean.diagnostics["contract_hashes"]
+
+
+def test_reused_details_keep_their_observation_time(tmp_path):
+    first = _client(private=False)
+    first.get_tournament_standings = lambda tid, **kw: (_ for _ in ()).throw(_Killed())
+    with pytest.raises(_Killed):
+        _run(tmp_path, first, "interrupted")
+
+    later = RUN_AT + timedelta(days=1)
+    result = _run(tmp_path, _client(private=False), "resumed", at=later)
+    at = {r.payload_type: r.fetched_at for r in result.manifest.raw.snapshot_refs
+          if r.tournament_id == "kept"}
+    assert at["details"] == RUN_AT + timedelta(minutes=5)
+    assert at["standings"] == at["pairings"] == later + timedelta(minutes=5)
 
 
 class _Pages(LimitlessTournamentApiClient):

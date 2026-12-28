@@ -78,9 +78,14 @@ class ImmutableRawStore:
         standings: list[Mapping[str, Any]],
         pairings: list[Mapping[str, Any]],
         fetched_at: datetime,
+        details_fetched_at: datetime | None = None,
     ) -> TournamentRawSnapshot:
         tid = _safe_component(tournament_id, field_name="tournament_id")
         fetched = require_utc(fetched_at, field_name="fetched_at")
+        # Details reused from an earlier observation keep its time. The single
+        # snapshot time is the oldest one, so it never overstates freshness.
+        details_fetched = (fetched if details_fetched_at is None else
+                           require_utc(details_fetched_at, field_name="details_fetched_at"))
         payloads: dict[str, Any] = {
             "details": dict(details),
             "standings": [dict(row) for row in standings],
@@ -101,7 +106,7 @@ class ImmutableRawStore:
             "snapshot_id": snapshot_id,
             "bundle_sha256": sha256_json(bundle_descriptor),
             "payload_hashes": hashes,
-            "fetched_at": fetched.isoformat().replace("+00:00", "Z"),
+            "fetched_at": min(fetched, details_fetched).isoformat().replace("+00:00", "Z"),
         }
 
         if snapshot_root.exists():
@@ -133,7 +138,7 @@ class ImmutableRawStore:
                 tournament_id=tid,
                 snapshot_id=snapshot_id,
                 sha256=hashes[name],
-                fetched_at=fetched,
+                fetched_at=details_fetched if name == "details" else fetched,
                 relative_path=(
                     Path("tournaments") / tid / "snapshots" / snapshot_id / f"{name}.json"
                 ).as_posix(),
@@ -186,20 +191,27 @@ class ImmutableRawStore:
         value = str(payload.get("snapshot_id") or "").strip()
         return value or None
 
-    def save_settled_details(self, tournament_id: str, details: Mapping[str, Any]) -> None:
+    def save_settled_details(
+        self, tournament_id: str, details: Mapping[str, Any], *, observed_at: datetime
+    ) -> None:
         """Keep details observed after the tournament stopped changing."""
         tid = _safe_component(tournament_id, field_name="tournament_id")
         payload = dict(details)
+        observed = require_utc(observed_at, field_name="observed_at")
         _atomic_write_json(self.paths.tournaments / tid / "settled_details.json",
-                           {"details": payload, "sha256": sha256_json(payload)})
+                           {"details": payload, "sha256": sha256_json(payload),
+                            "observed_at": observed.isoformat().replace("+00:00", "Z")})
 
-    def load_settled_details(self, tournament_id: str) -> dict[str, Any] | None:
+    def load_settled_details(self, tournament_id: str) -> tuple[dict[str, Any], datetime] | None:
         tid = _safe_component(tournament_id, field_name="tournament_id")
         path = self.paths.tournaments / tid / "settled_details.json"
         try:
             stored = json.loads(path.read_text(encoding="utf-8"))
             details = dict(stored["details"])
-            return details if sha256_json(details) == stored["sha256"] else None
+            observed = datetime.fromisoformat(str(stored["observed_at"]).replace("Z", "+00:00"))
+            if sha256_json(details) != stored["sha256"] or observed.tzinfo is None:
+                return None
+            return details, observed.astimezone(UTC)
         except (OSError, TypeError, ValueError, KeyError):
             return None
 
