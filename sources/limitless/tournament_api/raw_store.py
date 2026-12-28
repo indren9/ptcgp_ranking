@@ -186,6 +186,23 @@ class ImmutableRawStore:
         value = str(payload.get("snapshot_id") or "").strip()
         return value or None
 
+    def save_settled_details(self, tournament_id: str, details: Mapping[str, Any]) -> None:
+        """Keep details observed after the tournament stopped changing."""
+        tid = _safe_component(tournament_id, field_name="tournament_id")
+        payload = dict(details)
+        _atomic_write_json(self.paths.tournaments / tid / "settled_details.json",
+                           {"details": payload, "sha256": sha256_json(payload)})
+
+    def load_settled_details(self, tournament_id: str) -> dict[str, Any] | None:
+        tid = _safe_component(tournament_id, field_name="tournament_id")
+        path = self.paths.tournaments / tid / "settled_details.json"
+        try:
+            stored = json.loads(path.read_text(encoding="utf-8"))
+            details = dict(stored["details"])
+            return details if sha256_json(details) == stored["sha256"] else None
+        except (OSError, TypeError, ValueError, KeyError):
+            return None
+
     def save_catalog_snapshot(
         self,
         catalog_name: str,

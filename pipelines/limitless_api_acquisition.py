@@ -346,6 +346,39 @@ def _load_latest_valid_snapshot(
         return None
 
 
+def _import_settled_details(raw_store: ImmutableRawStore) -> None:
+    """Once per store: reuse what earlier runs already observed after 72h.
+
+    A selection-details snapshot keeps the time its content was first saved,
+    so that time never overstates how settled the observation was.
+    """
+    marker = raw_store.paths.catalog / "settled-details-imported.json"
+    if marker.exists():
+        return
+    found: dict[str, tuple[datetime, dict[str, Any]]] = {}
+    root = raw_store.paths.catalog / "tournament-selection-details" / "snapshots"
+    for snapshot in sorted(root.glob("[0-9a-f]*")):
+        try:
+            payload = json.loads((snapshot / "catalog.json").read_text(encoding="utf-8"))
+            metadata = json.loads((snapshot / "metadata.json").read_text(encoding="utf-8"))
+            if sha256_json(payload) != snapshot.name:
+                continue
+            observed = parse_utc_datetime(metadata["fetched_at"], field_name="fetched_at")
+            rows = [dict(row) for row in payload["details"]]
+        except (OSError, TypeError, ValueError, KeyError):
+            continue
+        for details in rows:
+            age = _tournament_age_hours(details, acquisition_started_at=observed)
+            tid = str(details.get("id") or "")
+            if not tid or age is None or age < STABILITY_HORIZON_HOURS:
+                continue
+            if tid not in found or observed > found[tid][0]:
+                found[tid] = (observed, details)
+    for tid, (_, details) in found.items():
+        raw_store.save_settled_details(tid, details)
+    _atomic_write_json(marker, {"imported_tournaments": len(found)})
+
+
 def _tournament_age_hours(
     discovery_row: Mapping[str, Any],
     *,
@@ -888,6 +921,7 @@ def _live_run(
         max_pages=discovery_max_pages,
         # Frozen RF1 policy: discovery is always fresh per LIVE run.
         use_cache=False,
+        stop_before=scope.start_datetime,
     )
     discovery, duplicate_discovery = _canonical_discovery_records(discovery_raw)
     candidate_ids, discovery_diag = _discovery_candidates(
@@ -917,6 +951,8 @@ def _live_run(
     ] = {}
     stability_action_by_id: dict[str, str] = {}
     stable_snapshot_by_id: dict[str, TournamentRawSnapshot] = {}
+    _import_settled_details(raw_store)
+    excluded_reused = 0
 
     for tid in candidate_ids:
         discovery_row = discovery_by_id[tid]
@@ -950,12 +986,29 @@ def _live_run(
             stable_snapshot_by_id[tid] = snapshot
             continue
 
+        # Settled tournament without raw: reuse its details only while today's
+        # scope and eligibility still leave it out and the listing agrees.
+        settled = age_hours is not None and age_hours >= STABILITY_HORIZON_HOURS
+        known = raw_store.load_settled_details(tid) if action == "new" and settled else None
+        if (
+            known is not None
+            and all(known.get(k) == discovery_row.get(k) for k in ("game", "format", "date"))
+            and not select_tournaments(
+                [_selection_record(known)], scope=scope, eligibility=eligibility
+            ).tournament_ids
+        ):
+            details_by_id[tid] = known
+            excluded_reused += 1
+            continue
+
         try:
             # New/recent/conservative tournament: details are observed fresh.
             details_by_id[tid] = client.get_tournament_details(
                 tid,
                 use_cache=True,
             )
+            if settled:
+                raw_store.save_settled_details(tid, details_by_id[tid])
         except Exception as exc:
             failures[tid] = f"{type(exc).__name__}: {exc}"
 
@@ -1133,6 +1186,7 @@ def _live_run(
         "selection_failures": list(selection.failures),
         "raw_ref_count": len(raw_refs_tuple),
         "reused_tournament_snapshots": reused_snapshot_count,
+        "excluded_details_reused": excluded_reused,
         "effective_cache_ttl_min": float(cache_ttl_min),
         "stability_horizon_hours": STABILITY_HORIZON_HOURS,
         "tournaments_discovered": len(discovery),

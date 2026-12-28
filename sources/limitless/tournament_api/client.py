@@ -11,6 +11,8 @@ from urllib.parse import urlencode
 
 import requests
 
+from sources.limitless.tournament_api.release_catalog import parse_utc_datetime
+
 DEFAULT_BASE_URL = "https://play.limitlesstcg.com/api"
 DEFAULT_USER_AGENT = "PTCGP-Ranking-MARS/LimitlessTournamentAPI"
 
@@ -230,7 +232,13 @@ class LimitlessTournamentApiClient:
         max_pages: int | None = None,
         max_items: int | None = None,
         use_cache: bool = True,
+        stop_before: datetime | None = None,
     ) -> list[dict[str, Any]]:
+        """Page through /tournaments, optionally ending once older than stop_before.
+
+        The early end needs proof from the responses themselves: every date so
+        far parsed and non-increasing, and one whole page older than the limit.
+        """
         if page_size <= 0:
             raise ValueError("page_size must be positive")
         if max_pages is not None and max_pages <= 0:
@@ -240,6 +248,7 @@ class LimitlessTournamentApiClient:
 
         out: list[dict[str, Any]] = []
         page = 1
+        ordered, previous = True, None
         while True:
             payload = self._request_json(
                 "/tournaments",
@@ -259,6 +268,19 @@ class LimitlessTournamentApiClient:
                 return out[:max_items]
             if len(payload) < page_size:
                 break
+            if stop_before is not None and ordered:
+                page_is_older = True
+                for row in payload:
+                    try:
+                        date = parse_utc_datetime(row.get("date"), field_name="tournament.date")
+                    except (AttributeError, TypeError, ValueError):
+                        ordered = False
+                        break
+                    ordered = ordered and (previous is None or date <= previous)
+                    page_is_older = page_is_older and date < stop_before
+                    previous = date
+                if ordered and page_is_older:
+                    break
             if max_pages is not None and page >= max_pages:
                 break
             page += 1

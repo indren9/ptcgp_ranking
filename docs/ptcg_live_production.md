@@ -46,6 +46,12 @@ The earlier P2 and frozen statements below are historical evidence, not rewritte
   stable RAW policy, 4-second pacing, exact replay from independently verified
   backup and existing bundle reconciliation. The original acquisition scope
   is pinned from the validated RAW manifest for explicit TCG replay.
+- Reads are incremental (Pocket and TCG): data already acquired and settled
+  (past the 72-hour horizon) is not requested again. The listing ends one whole
+  page before the scope start when the responses prove newest-first order;
+  excluded tournaments keep their details in
+  `tournaments/<id>/settled_details.json`, judged again each run by the current
+  scope and criteria and read anew if the listing changes.
 - CURRENT private consumer: `Ranking/current/standard/latest.json` points
   to a hash-verified immutable generation in
   `Ranking/current/standard/<CODE>__<NAME>/runs/<RAW_RUN_ID>/`.
