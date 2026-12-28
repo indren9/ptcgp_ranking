@@ -2,7 +2,7 @@ from __future__ import annotations
 
 from copy import deepcopy
 from dataclasses import dataclass, field
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
 from urllib.parse import parse_qs, urlencode, urlparse, urlunparse
@@ -28,7 +28,7 @@ from mars.pipeline import run_mars as run_mars_core
 from mars.report import write_mars_matchup_report
 from reporting.logs import configure_logging
 from reporting.plots import show_wr_heatmap
-from pipelines.limitless_api_acquisition import run_limitless_api_acquisition
+from pipelines.limitless_api_acquisition import STABILITY_HORIZON_HOURS, run_limitless_api_acquisition
 from sources.limitless.client import make_session
 from sources.limitless.catalog_refresh import ensure_catalog_fresh
 from sources.limitless.constants import LIMITLESS_DECKS_URL
@@ -47,6 +47,7 @@ from sources.limitless.pages.sets import (
 )
 from sources.limitless.tournament_api.release_catalog import (
     load_release_catalog_snapshot,
+    parse_utc_datetime,
     resolve_release,
     scope_for_release,
 )
@@ -494,13 +495,43 @@ def _api_catalog_context(
     )
     game = str(source_cfg.get("game") or "POCKET").strip().upper()
     fmt = _api_format_from_config(cfg)
-    exp = Expansion(code=release.code, name=release.name, is_current=release.is_current, rotation=None)
+    # "Current" follows the release dates, not the catalog flag: the last entry
+    # may be a successor that is not released yet.
+    current_code = resolve_release(
+        release_catalog, mode="auto", acquisition_started_at=acquisition_started_at
+    ).code
+    exp = Expansion(code=release.code, name=release.name, is_current=release.code == current_code, rotation=None)
     scope_url = _api_scope_url(game=game, format=fmt, set_code=release.code)
     catalog = [
-        Expansion(code=item.code, name=item.name, is_current=item.is_current, rotation=None)
+        Expansion(code=item.code, name=item.name, is_current=item.code == current_code, rotation=None)
         for item in release_catalog.releases
     ]
     return exp, scope_url, catalog, catalog_path
+
+
+class AwaitingTournamentData(RuntimeError):
+    """The new expansion cannot be ranked yet and the previous one is complete."""
+
+
+def _window_already_completed(raw_store_root: Path, *, code: str, boundary: datetime) -> bool:
+    """True once a run of this set was acquired after its tournaments settled."""
+    settled = boundary + timedelta(hours=STABILITY_HORIZON_HOURS)
+    for path in (raw_store_root / "runs").glob("*/manifest.json"):
+        try:
+            manifest = json.loads(path.read_text(encoding="utf-8"))
+            scope = manifest["scope"]
+            if (
+                scope["game"] == "POCKET"
+                and scope["set_code"] == code
+                and parse_utc_datetime(scope["end"], field_name="scope.end") == boundary
+                and parse_utc_datetime(
+                    manifest["acquisition_started_at"], field_name="acquisition_started_at"
+                ) >= settled
+            ):
+                return True
+        except (OSError, ValueError, KeyError, TypeError):
+            continue
+    return False
 
 
 def _prepare_live_catalog_context(
@@ -510,6 +541,7 @@ def _prepare_live_catalog_context(
     paths: ProjectPaths,
     acquisition_started_at: datetime,
     live: bool = True,
+    launch: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     """Pin Pocket live AUTO discovery to an existing canonical release window.
 
@@ -535,7 +567,7 @@ def _prepare_live_catalog_context(
     )
     try:
         canonical = load_release_catalog_snapshot(catalog_path)
-        release = resolve_release(
+        listed = resolve_release(
             canonical,
             mode="code",
             code=current.code,
@@ -544,7 +576,7 @@ def _prepare_live_catalog_context(
         # Validate the exact existing window before allowing acquisition. A new
         # metadata code cannot create or extend an authoritative release window.
         scope_for_release(
-            release,
+            listed,
             acquisition_started_at=acquisition_started_at,
             game="POCKET",
             format=_api_format_from_config(cfg),
@@ -560,6 +592,22 @@ def _prepare_live_catalog_context(
             f"release window is unavailable in {catalog_path}. Automatic metadata "
             "refresh does not create release windows."
         ) from exc
+
+    release = resolve_release(canonical, mode="auto", acquisition_started_at=acquisition_started_at)
+    if listed.code != release.code:
+        log.warning(
+            "CATALOG_LABEL_LAG limitless_current=%s released=%s", listed.code, release.code
+        )
+    index = canonical.releases.index(release)
+    if launch is not None and index:
+        previous = canonical.releases[index - 1]
+        launch.update(
+            new=release,
+            previous=previous,
+            raw_root=_resolve_base_path(base, api_cfg.get("raw_store_root"), "data/raw/limitless_api"),
+        )
+        if launch.get("use_previous"):
+            release = previous
 
     prepared = deepcopy(cfg)
     prepared_api = prepared.setdefault("source", {}).setdefault("tournament_api", {})
@@ -2054,6 +2102,7 @@ def _save_heatmap_stage(
     ranking: pd.DataFrame | None,
     wr_matrix: pd.DataFrame | None,
     top_n: int = 10,
+    tournament_count: int | None = None,
 ) -> tuple[dict[str, pd.DataFrame], dict[str, Path], dict[str, Any]]:
     if ranking is None or ranking.empty:
         raise RuntimeError("Missing ranking: cannot generate heatmap.")
@@ -2071,7 +2120,8 @@ def _save_heatmap_stage(
         top_n=top_n,
         annot=True,
         fmt=".1f",
-        title=f"WR Heatmap - Top {top_n} (set {label})",
+        title=f"WR Heatmap - Top {top_n} (set {label})"
+        + ("" if tournament_count is None else f" - tornei: {tournament_count}"),
         save=False,
     )
 
@@ -2174,8 +2224,37 @@ def _write_report_stage(
     return {}, outputs, diagnostics
 
 
-def run_deck_ranking(
+def run_deck_ranking(**kwargs: Any) -> DeckRankingResult:
+    """Rank the released expansion; fall back only when its data cannot be ranked.
+
+    Right after a launch, Pocket AUTO keeps completing the previous window while
+    the new one raises ``InsufficientRankingDataError``. This lasts only until the
+    new expansion has produced its first ranking: from then on the same error is a
+    failure. Any other error (network, API, code) always propagates.
+    """
+    launch: dict[str, Any] = {}
+    try:
+        return _run_deck_ranking(launch=launch, **kwargs)
+    except InsufficientRankingDataError as exc:
+        if not launch or launch.get("ranked"):
+            raise
+        new, previous = launch["new"], launch["previous"]
+        if _window_already_completed(
+            launch["raw_root"], code=previous.code, boundary=new.release_datetime
+        ):
+            raise AwaitingTournamentData(
+                f"{new.code} cannot be ranked yet and {previous.code} is already complete: {exc}"
+            ) from exc
+        log.warning(
+            "NEW_RELEASE_WAITING code=%s completing_previous=%s reason=%s",
+            new.code, previous.code, exc,
+        )
+    return _run_deck_ranking(launch={"use_previous": True}, **kwargs)
+
+
+def _run_deck_ranking(
     *,
+    launch: dict[str, Any],
     base_dir: str | Path | None = None,
     config_path: str | Path | None = None,
     output_dir: str | Path | None = None,
@@ -2281,6 +2360,7 @@ def run_deck_ranking(
             paths=paths,
             acquisition_started_at=acquisition_started_at,
             live=run_scrape,
+            launch=launch,
         )
         exp, decks_url, catalog, backup_catalog_path = _api_catalog_context(
             base=base,
@@ -2291,6 +2371,10 @@ def run_deck_ranking(
         result = DeckRankingResult(
             cfg=cfg, paths=paths, expansion=exp, decks_url=decks_url, catalog=catalog
         )
+        if launch.get("new") and exp.code == launch["new"].code:
+            # Looked up before this run writes anything of its own.
+            ranking_dir = dest_for_key(paths, key="mars_ranking", exp=exp)
+            launch["ranked"] = any(ranking_dir.glob("*mars_ranking*.csv"))
 
         if run_scrape:
             frames, outputs, diagnostics, exp, decks_url, catalog = (
@@ -2373,6 +2457,11 @@ def run_deck_ranking(
             ranking=result.frames.get("mars_ranking"),
             wr_matrix=result.frames.get("wr_matrix"),
             top_n=heatmap_top_n,
+            tournament_count=(
+                (result.diagnostics.get("tournament_api_diagnostics") or {}).get("selected_tournament_count")
+                if result.diagnostics["source_scope"][:1] == ["POCKET"]
+                else None
+            ),
         )
         result.frames.update(frames)
         result.outputs.update(outputs)

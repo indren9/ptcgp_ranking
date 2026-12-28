@@ -6,7 +6,7 @@ from pathlib import Path
 import sys
 from typing import Sequence
 
-from pipelines.deck_ranking import run_deck_ranking
+from pipelines.deck_ranking import AwaitingTournamentData, run_deck_ranking
 from storage.onedrive_publisher import (
     onedrive_publication_enabled,
     publish_pocket_result,
@@ -118,6 +118,10 @@ def main(argv: Sequence[str] | None = None) -> int:
 
     try:
         return int(args.func(args))
+    except AwaitingTournamentData as exc:
+        # Expected right after a release: nothing to produce, not a failure.
+        log.warning("ATTESA_DATI | %s", exc)
+        return 0
     except Exception:
         log.exception("[FAILED] deck ranking pipeline")
         return 1

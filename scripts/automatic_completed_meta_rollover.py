@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
+from datetime import UTC, datetime
 import json
 import os
 from pathlib import Path
@@ -102,6 +103,8 @@ def derive_release_window(
         raise ValueError("current set name disagrees with canonical release catalog")
     if planned_completed_name and planned_completed_name.casefold() != completed.name.casefold():
         raise ValueError("completed set name disagrees with canonical release catalog")
+    if current.release_datetime > datetime.now(UTC):
+        raise ValueError("current set is not released yet in the canonical release catalog")
     if completed.next_release_datetime != current.release_datetime:
         raise ValueError("completed/current sets are not adjacent in canonical release catalog")
 
