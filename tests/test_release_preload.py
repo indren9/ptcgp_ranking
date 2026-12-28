@@ -5,6 +5,7 @@ import json
 import logging
 
 import pytest
+import yaml
 
 from cli import deck_ranking as cli
 from domain.expansions import Expansion
@@ -12,6 +13,7 @@ from pipelines import deck_ranking as production
 from scripts.automatic_completed_meta_rollover import derive_release_window
 from sources.limitless.tournament_api.release_catalog import load_release_catalog_snapshot
 from storage.paths import init_paths
+from storage.routing import dest_for_key
 
 LAUNCH = datetime(2026, 9, 10, 1, tzinfo=UTC)
 
@@ -158,6 +160,36 @@ def test_awaiting_data_exits_cleanly(monkeypatch, caplog):
     caplog.set_level(logging.WARNING)
     assert cli.main(["run"]) == 0
     assert "ATTESA_DATI" in caplog.text
+
+
+@pytest.mark.parametrize("already_ranked", [False, True])
+def test_fallback_ends_once_the_new_release_has_a_ranking(monkeypatch, tmp_path, already_ranked):
+    """Real pipeline wiring; only discovery metadata and acquisition are stubbed."""
+    now = datetime.now(UTC).replace(microsecond=0)
+    cfg = _config(_catalog(tmp_path, launch=now - timedelta(days=1)), tmp_path / "raw")
+    config_path = tmp_path / "pocket.yaml"
+    config_path.write_text(yaml.safe_dump(cfg), encoding="utf-8")
+    monkeypatch.setattr(production, "ensure_catalog_fresh",
+                        lambda *a, **k: [Expansion(code="A2", name="New", is_current=True)])
+    attempted = []
+
+    def acquire(*, cfg, **kwargs):
+        attempted.append(production._api_set_params(cfg)[1])
+        raise production.InsufficientRankingDataError("sparse or empty")
+
+    if already_ranked:
+        exp = Expansion(code="A2", name="New", is_current=True)
+        paths = init_paths(tmp_path, cfg, source_url=cfg["scraping"]["decks_url"])
+        folder = dest_for_key(paths, key="mars_ranking", exp=exp)
+        folder.mkdir(parents=True, exist_ok=True)
+        (folder / "mars_ranking_latest.csv").write_text("Rank,Deck\n", encoding="utf-8")
+
+    monkeypatch.setattr(production, "_run_tournament_api_acquisition_for_production", acquire)
+
+    with pytest.raises(production.InsufficientRankingDataError):
+        production.run_deck_ranking(base_dir=tmp_path, config_path=config_path, configure_logs=False)
+
+    assert attempted == (["A2"] if already_ranked else ["A2", "A1"])
 
 
 def test_completed_meta_is_not_published_before_the_successor_launches(tmp_path):

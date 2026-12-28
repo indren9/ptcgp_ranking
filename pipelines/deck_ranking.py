@@ -17,7 +17,6 @@ import yaml
 
 from acquisition.production_bridge import bridge_tournament_api_frames, identity_mapping_diagnostics
 from acquisition.scope import EligibilityPolicy, ScopePolicy
-from acquisition.selection import select_tournaments
 from core.consolidate import apply_alias_and_aggregate, build_score_table_filtered, maxN_flat
 from core.matrices import build_matrices, n_dir_from_WL, topmeta_post_alias
 from core.nan_diagnostics import build_nan_diagnostics
@@ -29,15 +28,10 @@ from mars.pipeline import run_mars as run_mars_core
 from mars.report import write_mars_matchup_report
 from reporting.logs import configure_logging
 from reporting.plots import show_wr_heatmap
-from pipelines.limitless_api_acquisition import (
-    STABILITY_HORIZON_HOURS,
-    _selection_record,
-    run_limitless_api_acquisition,
-)
+from pipelines.limitless_api_acquisition import STABILITY_HORIZON_HOURS, run_limitless_api_acquisition
 from sources.limitless.client import make_session
 from sources.limitless.catalog_refresh import ensure_catalog_fresh
 from sources.limitless.constants import LIMITLESS_DECKS_URL
-from sources.limitless.tournament_api.client import LimitlessTournamentApiClient
 from sources.limitless.pages.decks import (
     filter_top_meta,
     parse_decklist_table,
@@ -46,7 +40,6 @@ from sources.limitless.pages.decks import (
     to_matchup_url,
 )
 from domain.expansions import Expansion, SET_CODE_RE
-from domain.releases import ExpansionRelease, ReleaseCatalog
 from sources.limitless.pages.sets import (
     build_decks_url_for_expansion,
     parse_expansions_from_html,
@@ -2235,14 +2228,15 @@ def run_deck_ranking(**kwargs: Any) -> DeckRankingResult:
     """Rank the released expansion; fall back only when its data cannot be ranked.
 
     Right after a launch, Pocket AUTO keeps completing the previous window while
-    the new one raises ``InsufficientRankingDataError``. Any other error (network,
-    API, code) propagates unchanged.
+    the new one raises ``InsufficientRankingDataError``. This lasts only until the
+    new expansion has produced its first ranking: from then on the same error is a
+    failure. Any other error (network, API, code) always propagates.
     """
     launch: dict[str, Any] = {}
     try:
         return _run_deck_ranking(launch=launch, **kwargs)
     except InsufficientRankingDataError as exc:
-        if not launch:
+        if not launch or launch.get("ranked"):
             raise
         new, previous = launch["new"], launch["previous"]
         if _window_already_completed(
@@ -2377,6 +2371,10 @@ def _run_deck_ranking(
         result = DeckRankingResult(
             cfg=cfg, paths=paths, expansion=exp, decks_url=decks_url, catalog=catalog
         )
+        if launch.get("new") and exp.code == launch["new"].code:
+            # Looked up before this run writes anything of its own.
+            ranking_dir = dest_for_key(paths, key="mars_ranking", exp=exp)
+            launch["ranked"] = any(ranking_dir.glob("*mars_ranking*.csv"))
 
         if run_scrape:
             frames, outputs, diagnostics, exp, decks_url, catalog = (
