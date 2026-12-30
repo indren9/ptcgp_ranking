@@ -181,6 +181,7 @@ def _seed_raw(
     *,
     standings=None,
     pairings=None,
+    fetched_at: datetime = RUN_AT - timedelta(minutes=10),
 ):
     store = ImmutableRawStore(raw_root)
 
@@ -189,7 +190,7 @@ def _seed_raw(
         details=_details(tid, date),
         standings=standings or _standings(tid),
         pairings=pairings or _pairings(tid),
-        fetched_at=RUN_AT - timedelta(minutes=10),
+        fetched_at=fetched_at,
     )
 
 
@@ -293,7 +294,8 @@ def test_exact_72h_with_valid_raw_reuses_without_payload_calls(tmp_path):
     date = RUN_AT - timedelta(hours=72)
     raw_root = tmp_path / "raw"
 
-    _seed_raw(raw_root, tid, date)
+    # Final only when last read at or after the horizon.
+    _seed_raw(raw_root, tid, date, fetched_at=RUN_AT)
 
     client = StabilityClient(
         [_discovery_row(tid, date)],

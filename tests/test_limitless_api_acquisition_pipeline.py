@@ -404,22 +404,11 @@ def test_live_reuses_stable_raw_without_tournament_payload_calls(tmp_path):
     ]
     assert stable_payload_calls == []
 
-    # Excluded discovery candidates have no frozen tournament snapshot.
-    # They must conservatively re-fetch details so eligibility can be
-    # evaluated again, but never reach standings/pairings when excluded.
-    nonselected_payload_calls = [
-        call
-        for call in payload_calls
-        if call[1] in {"t-private", "t-no-decks", "t-custom"}
-    ]
-    assert {
-        (call[0], call[1])
-        for call in nonselected_payload_calls
-    } == {
-        ("details", "t-private"),
-        ("details", "t-no-decks"),
-        ("details", "t-custom"),
-    }
+    # Excluded candidates past 72h keep their observed details: eligibility is
+    # evaluated again from them, with no new request.
+    assert payload_calls == []
+    assert second.diagnostics["settled_details_reused"] == 3
+    assert second.manifest.selection == first.manifest.selection
 
     assert second.diagnostics["stability_horizon_hours"] == 72.0
     assert second.diagnostics["tournaments_stable_reused"] == 2
