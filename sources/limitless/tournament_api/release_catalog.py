@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from dataclasses import replace
 from datetime import UTC, datetime
 import json
 from pathlib import Path
@@ -53,6 +54,29 @@ def load_release_catalog_snapshot(path: str | Path) -> ReleaseCatalog:
             )
         )
     return ReleaseCatalog(catalog_version=catalog_version, source=source, releases=tuple(releases))
+
+
+def follow_listed_sets(catalog: ReleaseCatalog, listed: Iterable[str]) -> ReleaseCatalog:
+    """Keep only the releases Limitless has a meta for and re-link their windows.
+
+    A release without a Limitless meta (a reprint, or one not listed yet) does not
+    close the previous window: its tournaments stay where Limitless keeps them.
+    """
+    codes = {str(code).strip().casefold() for code in listed}
+    kept = [release for release in catalog.releases if release.code.casefold() in codes]
+    if not kept:
+        raise ValueError("no catalogued release is listed by Limitless")
+    linked = [
+        replace(
+            release,
+            next_release_datetime=None if following is None else following.release_datetime,
+            is_current=following is None,
+        )
+        for release, following in zip(kept, [*kept[1:], None])
+    ]
+    return ReleaseCatalog(
+        catalog_version=catalog.catalog_version, source=catalog.source, releases=tuple(linked)
+    )
 
 
 def save_release_catalog_snapshot(catalog: ReleaseCatalog, path: str | Path) -> Path:
@@ -188,6 +212,7 @@ def scope_for_release(
 
 
 __all__ = [
+    "follow_listed_sets",
     "load_release_catalog_snapshot",
     "parse_utc_datetime",
     "prompt_choose",

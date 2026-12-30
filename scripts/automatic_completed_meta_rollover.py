@@ -14,6 +14,7 @@ from scripts.latest_completed_meta import (
     validate_bundle,
 )
 from sources.limitless.tournament_api.release_catalog import (
+    follow_listed_sets,
     load_release_catalog_snapshot,
 )
 
@@ -79,6 +80,7 @@ class RolloverResult:
 def derive_release_window(
     plan: Mapping[str, Any],
     release_catalog_path: str | Path,
+    listed_sets: Sequence[str] | None = None,
 ) -> ReleaseWindow:
     current_plan = plan.get("current_set") or {}
     completed_plan = plan.get("completed_set") or {}
@@ -90,6 +92,8 @@ def derive_release_window(
         raise ValueError("current and completed sets must differ")
 
     catalog = load_release_catalog_snapshot(release_catalog_path)
+    if listed_sets:
+        catalog = follow_listed_sets(catalog, listed_sets)
     by_code = {release.code.casefold(): release for release in catalog.releases}
     try:
         current = by_code[current_code.casefold()]
@@ -313,6 +317,7 @@ def run_rollover_transaction(
     target_dir: str | Path,
     generated_at: str | None = None,
     dry_run: bool = False,
+    listed_sets: Sequence[str] | None = None,
 ) -> RolloverResult:
     plan = build_publication_plan(
         entries,
@@ -328,7 +333,7 @@ def run_rollover_transaction(
             restore_failure_type=None,
         )
 
-    window = derive_release_window(plan, release_catalog_path)
+    window = derive_release_window(plan, release_catalog_path, listed_sets)
     restored, restore_failure = _try_restore_prior(
         hooks.restore_prior_raw,
         plan,
