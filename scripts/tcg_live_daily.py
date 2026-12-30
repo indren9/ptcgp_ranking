@@ -244,6 +244,7 @@ def run_current(*, repo, job, raw, backup, ranking, catalog, started,
         "tournaments_recent_refetched", "tournaments_stable_reused",
         "tournaments_conservative_refetched", "reused_tournament_snapshots",
         "settled_details_reused",
+        "tournaments_final_reread", "final_reread_failures",
         "network_calls", "cache_hits", "effective_cache_ttl_min",
         "stability_horizon_hours", "contract_hashes",
     )}

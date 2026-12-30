@@ -131,6 +131,7 @@ class ImmutableRawStore:
             "updated_at": datetime.now(UTC).isoformat().replace("+00:00", "Z"),
         }
         _atomic_write_json(self.paths.tournaments / tid / "latest.json", latest_pointer)
+        self._save_observed_at(tid, snapshot_id, fetched)
 
         refs = tuple(
             RawPayloadRef(
@@ -146,6 +147,34 @@ class ImmutableRawStore:
             for name in PAYLOAD_TYPES
         )
         return TournamentRawSnapshot(tid, snapshot_id, refs)
+
+    def _save_observed_at(self, tid: str, snapshot_id: str, observed: datetime) -> None:
+        """Last time this content was read from the source.
+
+        Snapshot metadata keeps the first save only, also when a later read
+        finds the same content.
+        """
+        previous = self._dated(tid, snapshot_id, "observed.json", "observed_at")
+        if previous is None or observed > previous:
+            _atomic_write_json(self.paths.tournaments / tid / "observed.json",
+                               {"snapshot_id": snapshot_id,
+                                "observed_at": observed.isoformat().replace("+00:00", "Z")})
+
+    def observed_at(self, tournament_id: str, snapshot_id: str) -> datetime | None:
+        tid = _safe_component(tournament_id, field_name="tournament_id")
+        # latest.json dates the saves made before observed.json existed.
+        return (self._dated(tid, snapshot_id, "observed.json", "observed_at")
+                or self._dated(tid, snapshot_id, "latest.json", "updated_at"))
+
+    def _dated(self, tid: str, snapshot_id: str, name: str, key: str) -> datetime | None:
+        try:
+            stored = json.loads((self.paths.tournaments / tid / name).read_text(encoding="utf-8"))
+            value = datetime.fromisoformat(str(stored[key]).replace("Z", "+00:00"))
+            if stored["snapshot_id"] != snapshot_id or value.tzinfo is None:
+                return None
+            return value.astimezone(UTC)
+        except (OSError, TypeError, ValueError, KeyError):
+            return None
 
     def _validate_tournament_snapshot_dir(self, snapshot_root: Path, expected_metadata: Mapping[str, Any] | None = None) -> None:
         metadata_path = snapshot_root / "metadata.json"

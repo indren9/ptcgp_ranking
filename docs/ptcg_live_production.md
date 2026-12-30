@@ -53,6 +53,12 @@ The earlier P2 and frozen statements below are historical evidence, not rewritte
   `tournaments/<id>/settled_details.json`, also across an interrupted run. They
   are judged again by the current scope and criteria and read anew if the
   listing changes; a snapshot built from them carries their observation time.
+- A tournament becomes final only when its raw was read at least 72 hours after
+  its start. Raw read earlier is read once more (details, standings, pairings),
+  saved tournament by tournament so an interrupted run resumes. A failed or
+  empty answer keeps the stored raw and is retried next run. The read time is
+  kept in `tournaments/<id>/observed.json`, because snapshot metadata keeps the
+  first save also when a later read finds the same content.
 - CURRENT private consumer: `Ranking/current/standard/latest.json` points
   to a hash-verified immutable generation in
   `Ranking/current/standard/<CODE>__<NAME>/runs/<RAW_RUN_ID>/`.

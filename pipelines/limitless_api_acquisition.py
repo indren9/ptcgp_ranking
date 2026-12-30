@@ -1,7 +1,7 @@
 from __future__ import annotations
 
-from dataclasses import dataclass
-from datetime import UTC, datetime
+from dataclasses import dataclass, replace
+from datetime import UTC, datetime, timedelta
 import json
 import logging
 import os
@@ -307,6 +307,29 @@ def _snapshot_refs_from_loaded(
 
 
 
+def _observations_in_runs(raw_store: ImmutableRawStore) -> dict[tuple[str, str], datetime]:
+    """Latest time each snapshot appears as read in the recorded runs."""
+    seen: dict[tuple[str, str], datetime] = {}
+    for path in raw_store.paths.runs.glob("*/raw_refs.json"):
+        try:
+            for ref in json.loads(path.read_text(encoding="utf-8"))["raw_refs"]:
+                if ref["payload_type"] != "standings":
+                    continue
+                key = (str(ref["tournament_id"]), str(ref["snapshot_id"]))
+                at = parse_utc_datetime(ref["fetched_at"], field_name="fetched_at")
+                seen[key] = max(at, seen.get(key, at))
+        except (OSError, TypeError, ValueError, KeyError):
+            continue
+    return seen
+
+
+def _last_observation(
+    raw_store: ImmutableRawStore, snapshot: TournamentRawSnapshot
+) -> datetime:
+    saved = raw_store.observed_at(snapshot.tournament_id, snapshot.snapshot_id)
+    return max(filter(None, (saved, *(r.fetched_at for r in snapshot.refs if r.payload_type == "standings"))))
+
+
 def _load_latest_valid_snapshot(
     raw_store: ImmutableRawStore,
     tournament_id: str,
@@ -402,8 +425,9 @@ def _stability_action(
     *,
     age_hours: float | None,
     has_valid_raw: bool,
+    observed_settled: bool = True,
 ) -> str:
-    """Return new/recent/stable/conservative under the frozen 72h policy."""
+    """Return new/recent/final/stable/conservative under the frozen 72h policy."""
     # An unavailable discovery date can never authorize stable reuse.
     # Fresh details must resolve final release-window eligibility.
     if age_hours is None:
@@ -414,6 +438,10 @@ def _stability_action(
 
     if age_hours < STABILITY_HORIZON_HOURS:
         return "recent"
+
+    # Raw last read while results could still change: read it once more.
+    if not observed_settled:
+        return "final"
 
     return "stable"
 
@@ -451,6 +479,28 @@ def _acquire_selected_snapshot(
         fetched_at=fetched_at,
         details_fetched_at=details_fetched_at,
     )
+
+def _reread_final(
+    *,
+    tournament_id: str,
+    stored: Mapping[str, Any],
+    raw_store: ImmutableRawStore,
+    client: LimitlessTournamentApiClient,
+    fetched_at: datetime,
+) -> tuple[TournamentRawSnapshot, dict[str, Any]]:
+    """The one read after the horizon. Raises without touching the stored raw."""
+    details = client.get_tournament_details(tournament_id, use_cache=False)
+    standings = client.get_tournament_standings(tournament_id, use_cache=False)
+    pairings = client.get_tournament_pairings(tournament_id, use_cache=False)
+    for name, fresh in (("standings", standings), ("pairings", pairings)):
+        if stored[name] and not fresh:
+            raise ValueError(f"final reread returned empty {name}")
+    snapshot = raw_store.save_tournament_snapshot(
+        tournament_id, details=details, standings=standings,
+        pairings=pairings, fetched_at=fetched_at,
+    )
+    return snapshot, details
+
 
 def _load_raw_ref(raw_store: ImmutableRawStore, ref: RawPayloadRef) -> Any:
     path = raw_store.paths.root / ref.relative_path
@@ -955,6 +1005,9 @@ def _live_run(
     stable_snapshot_by_id: dict[str, TournamentRawSnapshot] = {}
     _import_settled_details(raw_store)
     reused_details_at: dict[str, datetime] = {}
+    run_observations: dict[tuple[str, str], datetime] | None = None
+    final_rereads = 0
+    final_reread_failures: dict[str, str] = {}
 
     for tid in candidate_ids:
         discovery_row = discovery_by_id[tid]
@@ -968,9 +1021,25 @@ def _live_run(
             tid,
         )
 
+        observed_settled = True
+        if latest_valid is not None and age_hours is not None and age_hours >= STABILITY_HORIZON_HOURS:
+            snapshot, loaded = latest_valid
+            settled_from = acquisition_started_at - timedelta(hours=age_hours - STABILITY_HORIZON_HOURS)
+            observed = _last_observation(raw_store, snapshot)
+            if observed < settled_from:
+                # Older stores: the runs may prove a later identical read.
+                if run_observations is None:
+                    run_observations = _observations_in_runs(raw_store)
+                observed = max(observed, run_observations.get((tid, snapshot.snapshot_id), observed))
+            observed_settled = observed >= settled_from
+            latest_valid = (replace(snapshot, refs=tuple(
+                ref if ref.payload_type == "details" else replace(ref, fetched_at=max(ref.fetched_at, observed))
+                for ref in snapshot.refs)), loaded)
+
         action = _stability_action(
             age_hours=age_hours,
             has_valid_raw=latest_valid is not None,
+            observed_settled=observed_settled,
         )
 
         age_hours_by_id[tid] = age_hours
@@ -986,6 +1055,24 @@ def _live_run(
             # eligibility/selection.
             details_by_id[tid] = dict(loaded["details"])
             stable_snapshot_by_id[tid] = snapshot
+            continue
+
+        if action == "final":
+            assert latest_valid is not None
+            snapshot, loaded = latest_valid
+            # Saved tournament by tournament, so an interrupted run resumes here.
+            try:
+                stable_snapshot_by_id[tid], details_by_id[tid] = _reread_final(
+                    tournament_id=tid, stored=loaded, raw_store=raw_store,
+                    client=client, fetched_at=now_fn(),
+                )
+                final_rereads += 1
+            except Exception as exc:
+                # Keep the valid raw; it stays not final and is tried again.
+                stable_snapshot_by_id[tid] = snapshot
+                details_by_id[tid] = dict(loaded["details"])
+                final_reread_failures[tid] = f"{type(exc).__name__}: {exc}"
+                logging.getLogger(__name__).warning("final reread failed for %s: %s", tid, exc)
             continue
 
         # Settled tournament without raw: its details are already known unless
@@ -1185,6 +1272,8 @@ def _live_run(
         "raw_ref_count": len(raw_refs_tuple),
         "reused_tournament_snapshots": reused_snapshot_count,
         "settled_details_reused": len(reused_details_at),
+        "tournaments_final_reread": final_rereads,
+        "final_reread_failures": sorted(final_reread_failures),
         "effective_cache_ttl_min": float(cache_ttl_min),
         "stability_horizon_hours": STABILITY_HORIZON_HOURS,
         "tournaments_discovered": len(discovery),
