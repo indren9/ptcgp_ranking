@@ -20,12 +20,17 @@ from scripts.automatic_completed_meta_rollover import (
     RolloverLock,
     run_rollover_transaction,
 )
+from scripts.export_expansions_catalog import fetch_catalog
 from scripts.latest_completed_meta import (
     build_publication_plan,
     read_catalog,
     read_json,
 )
 from scripts.latest_completed_meta_producer import build_bundle
+from sources.limitless.tournament_api.release_catalog import (
+    follow_listed_sets,
+    load_release_catalog_snapshot,
+)
 from sources.limitless.tournament_api.object_store import (
     S3ObjectStoreBackend,
     persist_canonical_raw_run,
@@ -67,6 +72,7 @@ def _write_production_config(
     release_catalog: Path,
     replay_run_id: str,
     completed_code: str,
+    listed_sets: list[str] | None = None,
 ) -> Path:
     source_path = repo_root / "config" / "pocket.yaml"
     cfg = copy.deepcopy(
@@ -86,6 +92,7 @@ def _write_production_config(
         "raw_store_root": str(raw_root),
         "cache_root": str(work_root / "cache-offline"),
         "release_catalog": str(release_catalog),
+        "limitless_sets": list(listed_sets or []),
         "cache_ttl_min": 0,
         "reuse_latest_raw": True,
     }
@@ -118,6 +125,7 @@ def run_job(
     work_root: Path,
     generated_at: str | None = None,
     backend_factory: Callable[[], Any] = S3ObjectStoreBackend.from_env,
+    listed_sets_fetcher: Callable[[], Any] = fetch_catalog,
 ) -> dict[str, Any]:
     repo_root = repo_root.resolve()
     work_root = work_root.resolve()
@@ -132,6 +140,14 @@ def run_job(
 
     entries = read_catalog(catalog_path)
     state = read_json(state_path, missing=None)
+    # Only expansions Limitless has a meta for can be current or completed: the
+    # public list also carries reprints added by hand for the release timeline.
+    listed_sets = [item.code for item in listed_sets_fetcher()]
+    listed = {code.casefold() for code in listed_sets}
+    published = str(((state or {}).get("published_completed_set") or {}).get("code") or "")
+    if published and published.casefold() not in listed:
+        raise ValueError(f"Limitless set list is missing the published set {published}")
+    entries = [entry for entry in entries if entry.code.casefold() in listed]
     timestamp = generated_at or _utc_now_iso()
 
     preview = build_publication_plan(
@@ -173,7 +189,9 @@ def run_job(
             acquisition_started_at=datetime.now(UTC),
             execution_mode="live",
             raw_store_root=live_raw_root,
-            release_catalog=release_catalog,
+            release_catalog=follow_listed_sets(
+                load_release_catalog_snapshot(release_catalog), listed_sets
+            ),
             cache_root=work_root / "cache-live",
             cache_ttl_min=0,
             run_id=None,
@@ -213,6 +231,7 @@ def run_job(
             release_catalog=release_catalog,
             replay_run_id=run_id,
             completed_code=window.completed_code,
+            listed_sets=listed_sets,
         )
         evidence["config_path"] = config_path
 
@@ -291,6 +310,7 @@ def run_job(
             target_dir=repo_root / "public" / "latest-meta",
             generated_at=timestamp,
             dry_run=False,
+            listed_sets=listed_sets,
         )
 
     production = evidence["production"]
