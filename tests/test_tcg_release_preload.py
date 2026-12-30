@@ -6,6 +6,7 @@ import json
 import shutil
 
 import pytest
+import requests
 
 from test_tcg_daily_rollover_e2e import BOUNDARY, FIRST, REPO, SECOND, Client
 from scripts import tcg_live_daily as daily
@@ -154,6 +155,16 @@ def test_missing_data_after_a_first_ranking_is_an_error(tmp_path, monkeypatch, f
     client = Client()
     if failure == "NO_ELIGIBLE_DATA":
         client.details = {"t-old": client.details["t-old"]}
+        known = client.get_tournament_details
+
+        def removed_from_source(tid, **kwargs):
+            if tid in client.details:
+                return known(tid, **kwargs)
+            response = requests.Response()
+            response.status_code = 404
+            raise requests.HTTPError(response=response)
+
+        client.get_tournament_details = removed_from_source
     else:
         def unrankable(**kwargs):
             raise daily.InsufficientRankingDataError("fixture")

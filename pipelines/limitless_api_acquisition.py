@@ -369,6 +369,53 @@ def _load_latest_valid_snapshot(
         return None
 
 
+def _is_tournament_not_found(exc: Exception) -> bool:
+    """Limitless answers an unknown id with 400 "Tournament not found."."""
+    response = getattr(exc, "response", None)
+    status = getattr(response, "status_code", None)
+    return status == 404 or (
+        status == 400 and "tournament not found" in str(response.text).lower()
+    )
+
+
+def _saved_but_unlisted(
+    raw_store: ImmutableRawStore,
+    client: Any,
+    *,
+    listed: Mapping[str, Any],
+    scope: ScopePolicy,
+) -> tuple[dict[str, dict[str, Any]], set[str], list[str]]:
+    """Saved tournaments of this window that the paged listing did not return.
+
+    The listing can skip rows between pages, so each one is asked for by id.
+    Only a "not found" answer drops it; any other failure keeps the saved raw.
+    """
+    rows: dict[str, dict[str, Any]] = {}
+    unreachable: set[str] = set()
+    removed: list[str] = []
+    for tid, saved in raw_store.iter_latest_details():
+        if tid in listed or str(saved.get("game") or "").strip().upper() != scope.game:
+            continue
+        try:
+            date = parse_utc_datetime(saved.get("date"), field_name="tournament.date")
+        except (TypeError, ValueError):
+            continue
+        if not scope.start_datetime <= date <= scope.end_datetime:
+            continue
+        if _load_latest_valid_snapshot(raw_store, tid) is None:
+            continue
+        try:
+            rows[tid] = client.get_tournament_details(tid, use_cache=False)
+        except Exception as exc:
+            if _is_tournament_not_found(exc):
+                removed.append(tid)
+                continue
+            rows[tid] = saved
+            unreachable.add(tid)
+            logging.getLogger(__name__).warning("unlisted tournament %s kept from raw: %s", tid, exc)
+    return rows, unreachable, sorted(removed)
+
+
 def _import_settled_details(raw_store: ImmutableRawStore) -> None:
     """Once per store: reuse what earlier runs already observed after 72h.
 
@@ -993,6 +1040,12 @@ def _live_run(
         for row in discovery
     }
 
+    unlisted, unreachable, removed = _saved_but_unlisted(
+        raw_store, client, listed=discovery_by_id, scope=scope,
+    )
+    discovery_by_id.update(unlisted)
+    candidate_ids = (*candidate_ids, *sorted(unlisted))
+
     details_by_id: dict[str, dict[str, Any]] = {}
     failures: dict[str, str] = {}
 
@@ -1020,6 +1073,16 @@ def _live_run(
             raw_store,
             tid,
         )
+
+        if tid in unreachable:
+            assert latest_valid is not None
+            snapshot, loaded = latest_valid
+            age_hours_by_id[tid] = age_hours
+            latest_valid_by_id[tid] = latest_valid
+            stability_action_by_id[tid] = "stable"
+            details_by_id[tid] = dict(loaded["details"])
+            stable_snapshot_by_id[tid] = snapshot
+            continue
 
         observed_settled = True
         if latest_valid is not None and age_hours is not None and age_hours >= STABILITY_HORIZON_HOURS:
@@ -1277,6 +1340,8 @@ def _live_run(
         "effective_cache_ttl_min": float(cache_ttl_min),
         "stability_horizon_hours": STABILITY_HORIZON_HOURS,
         "tournaments_discovered": len(discovery),
+        "unlisted_kept": sorted(unlisted),
+        "unlisted_removed": removed,
         "tournaments_new": tournaments_new,
         "tournaments_recent_refetched": tournaments_recent_refetched,
         "tournaments_stable_reused": tournaments_stable_reused,
