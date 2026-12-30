@@ -53,6 +53,9 @@ The earlier P2 and frozen statements below are historical evidence, not rewritte
   `tournaments/<id>/settled_details.json`, also across an interrupted run. They
   are judged again by the current scope and criteria and read anew if the
   listing changes; a snapshot built from them carries their observation time.
+- The paged listing can skip rows. A saved tournament of the window that is
+  missing from it is requested by id: only "Tournament not found" drops it, any
+  other failure keeps the saved raw (`unlisted_kept`, `unlisted_removed`).
 - A tournament becomes final only when its raw was read at least 72 hours after
   its start. Raw read earlier is read once more (details, standings, pairings),
   saved tournament by tournament so an interrupted run resumes. A failed or

@@ -8,7 +8,7 @@ import os
 from pathlib import Path
 import shutil
 import tempfile
-from typing import Any, Iterable, Mapping
+from typing import Any, Iterable, Iterator, Mapping
 
 from acquisition.contracts import RawPayloadRef
 from domain.releases import require_utc
@@ -219,6 +219,19 @@ class ImmutableRawStore:
         payload = json.loads(path.read_text(encoding="utf-8"))
         value = str(payload.get("snapshot_id") or "").strip()
         return value or None
+
+    def iter_latest_details(self) -> Iterator[tuple[str, dict[str, Any]]]:
+        """Details of every saved tournament, unvalidated: for filtering only."""
+        for pointer in sorted(self.paths.tournaments.glob("*/latest.json")):
+            folder = pointer.parent
+            try:
+                latest = json.loads(pointer.read_text(encoding="utf-8"))["snapshot_id"]
+                path = folder / "snapshots" / str(latest) / "details.json"
+                details = json.loads(path.read_text(encoding="utf-8"))
+            except (OSError, KeyError, TypeError, ValueError):
+                continue
+            if isinstance(details, dict):
+                yield folder.name, details
 
     def save_settled_details(
         self, tournament_id: str, details: Mapping[str, Any], *, observed_at: datetime
