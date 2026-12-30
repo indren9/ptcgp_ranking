@@ -11,7 +11,10 @@ from cli import deck_ranking as cli
 from domain.expansions import Expansion
 from pipelines import deck_ranking as production
 from scripts.automatic_completed_meta_rollover import derive_release_window
-from sources.limitless.tournament_api.release_catalog import load_release_catalog_snapshot
+from sources.limitless.tournament_api.release_catalog import (
+    follow_listed_sets,
+    load_release_catalog_snapshot,
+)
 from storage.paths import init_paths
 from storage.routing import dest_for_key
 
@@ -84,12 +87,36 @@ def test_catalogued_successor_does_not_block_before_launch(monkeypatch, tmp_path
     assert expansion.is_current
 
 
-def test_new_release_is_tried_from_launch_even_if_the_label_lags(monkeypatch, tmp_path, caplog):
+def test_no_new_meta_until_limitless_lists_it(monkeypatch, tmp_path, caplog):
     caplog.set_level(logging.WARNING, logger="ptcgp")
-    started = LAUNCH + timedelta(minutes=1)
-    _, scope = _select(monkeypatch, tmp_path, started=started)
-    assert (scope.set_code, scope.start_datetime, scope.end_datetime) == ("A2", LAUNCH, started)
+    started = LAUNCH + timedelta(days=3)
+    _, scope = _select(monkeypatch, tmp_path, started=started, label="A1")
+    assert (scope.set_code, scope.end_datetime) == ("A1", started)
     assert "CATALOG_LABEL_LAG" in caplog.text
+
+
+def test_new_release_is_ranked_once_limitless_lists_it(monkeypatch, tmp_path):
+    cfg = _config(_catalog(tmp_path), tmp_path / "raw")
+    monkeypatch.setattr(production, "ensure_catalog_fresh", lambda *a, **k: [
+        Expansion(code="A2", name="New", is_current=True), Expansion(code="A1", name="Old")])
+    started = LAUNCH + timedelta(minutes=1)
+    prepared = production._prepare_live_catalog_context(
+        base=tmp_path, cfg=cfg, paths=init_paths(tmp_path, cfg), acquisition_started_at=started)
+    scope = production._api_resolved_scope_from_config(
+        base=tmp_path, cfg=prepared, acquisition_started_at=started)
+    assert (scope.set_code, scope.start_datetime) == ("A2", LAUNCH)
+
+
+def test_reprint_without_a_meta_does_not_close_the_previous_window():
+    catalog = load_release_catalog_snapshot("data/reference/pocket_releases.json")
+    listed = [r.code for r in catalog.releases if r.code not in {"A4b", "B4b"}]
+    by_code = {r.code: r for r in follow_listed_sets(catalog, listed).releases}
+    assert "B4b" not in by_code and "A4b" not in by_code
+    assert by_code["B4a"].next_release_datetime == by_code["C1"].release_datetime
+    assert by_code["A4a"].next_release_datetime == by_code["B1"].release_datetime
+    plan = {"current_set": {"code": "C1"}, "completed_set": {"code": "B4a"}}
+    window = derive_release_window(plan, "data/reference/pocket_releases.json", listed)
+    assert window.end == _z(by_code["C1"].release_datetime)
 
 
 def test_label_unknown_to_the_catalog_still_stops(monkeypatch, tmp_path):
@@ -144,7 +171,8 @@ def test_real_failures_stay_failures(monkeypatch, tmp_path, error):
 def test_previous_window_is_selected_on_the_retry(monkeypatch, tmp_path):
     cfg = _config(_catalog(tmp_path), tmp_path / "raw")
     monkeypatch.setattr(production, "ensure_catalog_fresh",
-                        lambda *a, **k: [Expansion(code="A2", name="A2", is_current=True)])
+                        lambda *a, **k: [
+        Expansion(code="A2", name="A2", is_current=True), Expansion(code="A1", name="A1")])
     launch = {"use_previous": True}
     prepared = production._prepare_live_catalog_context(
         base=tmp_path, cfg=cfg, paths=init_paths(tmp_path, cfg),
@@ -170,7 +198,8 @@ def test_fallback_ends_once_the_new_release_has_a_ranking(monkeypatch, tmp_path,
     config_path = tmp_path / "pocket.yaml"
     config_path.write_text(yaml.safe_dump(cfg), encoding="utf-8")
     monkeypatch.setattr(production, "ensure_catalog_fresh",
-                        lambda *a, **k: [Expansion(code="A2", name="New", is_current=True)])
+                        lambda *a, **k: [
+        Expansion(code="A2", name="New", is_current=True), Expansion(code="A1", name="Old")])
     attempted = []
 
     def acquire(*, cfg, **kwargs):

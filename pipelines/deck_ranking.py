@@ -40,12 +40,14 @@ from sources.limitless.pages.decks import (
     to_matchup_url,
 )
 from domain.expansions import Expansion, SET_CODE_RE
+from domain.releases import ReleaseCatalog
 from sources.limitless.pages.sets import (
     build_decks_url_for_expansion,
     parse_expansions_from_html,
     resolve_expansion_and_url_from_config,
 )
 from sources.limitless.tournament_api.release_catalog import (
+    follow_listed_sets,
     load_release_catalog_snapshot,
     parse_utc_datetime,
     resolve_release,
@@ -472,6 +474,13 @@ def _api_scope_url(*, game: str, format: str | None, set_code: str | None) -> st
     return urlunparse((parsed.scheme, parsed.netloc, parsed.path, parsed.params, urlencode(query), parsed.fragment))
 
 
+def _load_meta_catalog(path: Path, api_cfg: dict[str, Any]) -> ReleaseCatalog:
+    """Load release windows, restricted to Limitless metas when the run knows them."""
+    catalog = load_release_catalog_snapshot(path)
+    listed = api_cfg.get("limitless_sets")
+    return follow_listed_sets(catalog, listed) if listed else catalog
+
+
 def _api_catalog_context(
     *,
     base: Path,
@@ -485,7 +494,7 @@ def _api_catalog_context(
         api_cfg.get("release_catalog"),
         "data/reference/pocket_releases.json",
     )
-    release_catalog = load_release_catalog_snapshot(catalog_path)
+    release_catalog = _load_meta_catalog(catalog_path, api_cfg)
     set_mode, set_code = _api_set_params(cfg)
     release = resolve_release(
         release_catalog,
@@ -566,7 +575,9 @@ def _prepare_live_catalog_context(
         base, api_cfg.get("release_catalog"), "data/reference/pocket_releases.json"
     )
     try:
-        canonical = load_release_catalog_snapshot(catalog_path)
+        by_date = load_release_catalog_snapshot(catalog_path)
+        listed_sets = [item.code for item in catalog]
+        canonical = follow_listed_sets(by_date, listed_sets)
         listed = resolve_release(
             canonical,
             mode="code",
@@ -593,10 +604,12 @@ def _prepare_live_catalog_context(
             "refresh does not create release windows."
         ) from exc
 
-    release = resolve_release(canonical, mode="auto", acquisition_started_at=acquisition_started_at)
-    if listed.code != release.code:
+    # Limitless is the data source: its current meta is the one to build.
+    release = listed
+    released = resolve_release(by_date, mode="auto", acquisition_started_at=acquisition_started_at)
+    if released.code != release.code:
         log.warning(
-            "CATALOG_LABEL_LAG limitless_current=%s released=%s", listed.code, release.code
+            "CATALOG_LABEL_LAG limitless_current=%s released=%s", release.code, released.code
         )
     index = canonical.releases.index(release)
     if launch is not None and index:
@@ -612,6 +625,7 @@ def _prepare_live_catalog_context(
     prepared = deepcopy(cfg)
     prepared_api = prepared.setdefault("source", {}).setdefault("tournament_api", {})
     prepared_api["window"] = {**(api_cfg.get("window") or {}), "mode": "code", "code": release.code}
+    prepared_api["limitless_sets"] = listed_sets
     log.info("Pocket AUTO resolved from runtime catalog: code=%s canonical_catalog=%s", release.code, catalog_path)
     return prepared
 
@@ -630,7 +644,7 @@ def _api_resolved_scope_from_config(
         api_cfg.get("release_catalog"),
         "data/reference/pocket_releases.json",
     )
-    catalog = load_release_catalog_snapshot(catalog_path)
+    catalog = _load_meta_catalog(catalog_path, api_cfg)
 
     set_mode, set_code = _api_set_params(cfg)
     release = resolve_release(

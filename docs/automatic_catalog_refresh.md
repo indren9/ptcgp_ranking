@@ -86,7 +86,7 @@ No Windows Scheduled Task was run and no canonical OneDrive artifacts were writt
 - A successor may be added to `data/reference/pocket_releases.json` before launch,
   with an official date approved by Andrea. It is appended with `is_current: true`
   and closes the previous entry. Selection follows the dates, not that flag.
-- From the launch instant the new expansion is ranked, however few tournaments it
+- Once Limitless lists the new expansion it is ranked, however few tournaments it
   has. Only if its data cannot be ranked (`InsufficientRankingDataError`) does the
   run complete the previous window, up to the launch instant. This applies only
   until the new expansion has its first ranking in `outputs`; after that the same
@@ -94,8 +94,12 @@ No Windows Scheduled Task was run and no canonical OneDrive artifacts were writt
   at least 72 hours after launch exists for it, the run ends with `ATTESA_DATI`
   and exit 0. Network, API and code errors remain failures. The Pocket heatmap
   title shows the number of tournaments.
-- A lagging Limitless label is logged (`CATALOG_LABEL_LAG`). A label missing from
-  the catalog, or one not yet released, still stops the run.
+- **Limitless decides which metas exist.** A release it does not list (a reprint,
+  or one not listed yet) creates no ranking and does not close the previous
+  window, in the daily run and in the completed meta. A lag is logged
+  (`CATALOG_LABEL_LAG`); meanwhile the previous window keeps growing and closes at
+  the new release once Limitless lists it. A listed code missing from our catalog,
+  or not yet released, still stops the run.
 - Official postponement: change both boundaries (previous end and new start) and
   keep the old value in the entry as `previous_release_datetime`.
 - TCG is unchanged: its daily job does not accept a preloaded successor.

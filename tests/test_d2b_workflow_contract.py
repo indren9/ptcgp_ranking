@@ -7,6 +7,7 @@ import pytest
 import yaml
 
 import scripts.automatic_completed_meta_rollover as rollover
+from domain.expansions import Expansion
 from scripts.automatic_completed_meta_rollover import RolloverHooks
 from scripts.automatic_completed_meta_rollover_job import run_job
 from scripts.latest_completed_meta import CatalogEntry
@@ -334,6 +335,36 @@ def test_production_job_noop_never_requires_object_store_secrets(
         work_root=tmp_path / "work",
         generated_at="2026-09-03T12:00:00+00:00",
         backend_factory=explode_backend,
+        listed_sets_fetcher=lambda: [
+            Expansion(code="X2", name="Set Two", is_current=True),
+            Expansion(code="X1", name="Set One"),
+        ],
     )
     assert report["action"] == "noop"
     assert report["published"] is False
+
+
+def test_reprint_in_the_public_list_never_becomes_the_completed_meta(tmp_path: Path):
+    repo = tmp_path / "repo"
+    (repo / "public").mkdir(parents=True)
+    (repo / ".github").mkdir()
+    (repo / "public" / "expansions_pocket_standard.csv").write_text(
+        "code,name\nB4,Set\nB4a,Mini\nB4b,Deluxe\nC1,New\n", encoding="utf-8"
+    )
+    (repo / ".github" / "latest-completed-meta-state.json").write_text(
+        json.dumps({"published_completed_set": {"code": "B4a", "name": "Mini"}}),
+        encoding="utf-8",
+    )
+
+    report = run_job(
+        repo_root=repo,
+        work_root=tmp_path / "work",
+        generated_at="2026-12-30T12:00:00+00:00",
+        backend_factory=lambda: pytest.fail("NOOP must not load S3 configuration"),
+        listed_sets_fetcher=lambda: [
+            Expansion(code=code, name=code, is_current=code == "C1")
+            for code in ("C1", "B4a", "B4")
+        ],
+    )
+    assert report["action"] == "noop"
+    assert report["completed_set"]["code"] == "B4a"
