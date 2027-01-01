@@ -32,7 +32,9 @@ def mas_se_lb(
     axis = list(p_hat.index)
     # Observation mask (off-diagonal).
     OBS = (n_dir.fillna(0.0) > 0.0)
-    np.fill_diagonal(OBS.values, False)
+    OBS_values = OBS.to_numpy(copy=True)
+    np.fill_diagonal(OBS_values, False)
+    OBS = pd.DataFrame(OBS_values, index=OBS.index, columns=OBS.columns)
 
     # Base weights replicated by row.
     W_base = pd.DataFrame(

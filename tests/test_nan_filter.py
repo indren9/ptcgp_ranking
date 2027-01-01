@@ -7,7 +7,6 @@ from core.nan_filter import choose_dynamic_nan_filter, filter_wr_nan_iterative
 def test_dynamic_nan_filter_selects_lowest_iterative_threshold_meeting_targets():
     axis = ["A", "B", "C", "D", "E"]
     wr = pd.DataFrame(np.nan, index=axis, columns=axis)
-    np.fill_diagonal(wr.values, np.nan)
     observed = {
         "A": ["B", "C", "D", "E"],
         "B": ["A", "C", "D", "E"],

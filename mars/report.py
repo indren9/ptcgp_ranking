@@ -42,7 +42,9 @@ def _wr_real_from_score(score_flat: pd.DataFrame, axis: Iterable[str]) -> pd.Dat
         .pivot(index="Deck A", columns="Deck B", values="WR_dir")
     )
     wr_pivot = _ensure_axis(wr_pivot, axis)
-    np.fill_diagonal(wr_pivot.values, np.nan)
+    wr_pivot_values = wr_pivot.to_numpy(copy=True)
+    np.fill_diagonal(wr_pivot_values, np.nan)
+    wr_pivot = pd.DataFrame(wr_pivot_values, index=wr_pivot.index, columns=wr_pivot.columns)
     return wr_pivot
 
 
@@ -63,8 +65,12 @@ def _counts_from_score(score_flat: pd.DataFrame, axis: Iterable[str]) -> Tuple[p
         .reindex(index=axis, columns=axis)
         .fillna(0.0).astype(float)
     )
-    np.fill_diagonal(W.values, np.nan)
-    np.fill_diagonal(L.values, np.nan)
+    W_values = W.to_numpy(copy=True)
+    np.fill_diagonal(W_values, np.nan)
+    W = pd.DataFrame(W_values, index=W.index, columns=W.columns)
+    L_values = L.to_numpy(copy=True)
+    np.fill_diagonal(L_values, np.nan)
+    L = pd.DataFrame(L_values, index=L.index, columns=L.columns)
     return W, L
 
 

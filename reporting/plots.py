@@ -81,7 +81,9 @@ def show_wr_heatmap(
     wr_aligned.index = wr_aligned.index.astype(str)
     wr_aligned.columns = wr_aligned.columns.astype(str)
     wr_sub = wr_aligned.reindex(index=decks, columns=decks)
-    np.fill_diagonal(wr_sub.values, np.nan)
+    wr_sub_values = wr_sub.to_numpy(copy=True)
+    np.fill_diagonal(wr_sub_values, np.nan)
+    wr_sub = pd.DataFrame(wr_sub_values, index=wr_sub.index, columns=wr_sub.columns)
 
     mask = wr_sub.isna().to_numpy()
     if mask_mirror:

@@ -24,7 +24,9 @@ def coverage_tables(n_dir: pd.DataFrame, axis: list[str]) -> tuple[pd.DataFrame,
     """
     N = n_dir.reindex(index=axis, columns=axis)
     OBS = (N.fillna(0.0) > 0.0)
-    np.fill_diagonal(OBS.values, False)
+    OBS_values = OBS.to_numpy(copy=True)
+    np.fill_diagonal(OBS_values, False)
+    OBS = pd.DataFrame(OBS_values, index=OBS.index, columns=OBS.columns)
 
     Opp_used = OBS.sum(axis=1)
     Opp_total = len(axis) - 1
