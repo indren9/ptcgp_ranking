@@ -53,9 +53,9 @@ def posterior_dir(
         p_hat_np = A_post / den
         var_hat_np = (A_post * B_post) / (den ** 2 * (den + 1.0))
 
+    np.fill_diagonal(p_hat_np, np.nan)
+    np.fill_diagonal(var_hat_np, np.nan)
     p_hat = pd.DataFrame(p_hat_np, index=axis, columns=axis)
     var_hat = pd.DataFrame(var_hat_np, index=axis, columns=axis)
-    for df_ in (p_hat, var_hat):
-        np.fill_diagonal(df_.values, np.nan)
 
     return p_hat, var_hat

@@ -59,7 +59,7 @@ def pack(frame: pd.DataFrame) -> dict:
     return {"csv": frame.to_csv(index=True, lineterminator="\n"),
             "columns": list(frame.columns), "index_name": frame.index.name,
             "index": list(frame.index),
-            "string_columns": [c for c in frame.columns if str(frame[c].dtype) in {"object", "string"}]}
+            "string_columns": [c for c in frame.columns if str(frame[c].dtype) in {"object", "string", "str"}]}
 
 
 def unpack(data: dict) -> pd.DataFrame:

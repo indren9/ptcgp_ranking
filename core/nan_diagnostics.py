@@ -81,7 +81,7 @@ def build_nan_diagnostics(
         n_norm.index = [str(x).strip() for x in n_norm.index.tolist()]
         n_norm.columns = [str(x).strip() for x in n_norm.columns.tolist()]
         n_norm = n_norm.reindex(index=axis, columns=axis)
-        volumes = n_norm.fillna(0).to_numpy(float)
+        volumes = n_norm.fillna(0).to_numpy(float, copy=True)
         np.fill_diagonal(volumes, 0.0)
         total_matches = volumes.sum(axis=1)
     else:
